@@ -7,6 +7,7 @@ counters and a closing call to action are timed to what the camera is passing.
 Plain HTML, CSS and JavaScript, with no build step.
 
 **View it:** <https://momonimome.github.io/ondine-house/>
+ Credit -- Tapuwa Jerahuni
 
 ![Scrolling through Ondine House](docs/preview.webp)
 
