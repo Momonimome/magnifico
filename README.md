@@ -1,116 +1,176 @@
-# Ondine House
+# MAGNIFICO
 
-A scroll-driven landing page for a fictional clifftop house in Cape Town. As you scroll,
-a single drone shot plays frame by frame on a canvas: from the cliff edge, over the
-infinity pool, through curved glass doors and into the living room. Editorial copy,
-counters and a closing call to action are timed to what the camera is passing.
-Plain HTML, CSS and JavaScript, with no build step.
+A scroll-driven film for a fictional clifftop house above Bantry Bay, Cape Town. Property
+sites usually come up out of black and sell a finished, glossy object. MAGNIFICO comes up
+out of white paper. The house is first an architect's drawing, then colour soaks into it,
+and the name stands in the sky behind Table Mountain. Then you fly in, frame by frame,
+while a single SCALE readout falls from 1:500 to 1:1 as the camera enters the room. At any
+moment you can hold the corner to see the drawing of exactly that view. At the end the
+sea mist rises and the room goes back to a drawing on white.
 
-**View it:** <https://momonimome.github.io/ondine-house/>
- Credit -- Tapuwa Jerahuni
+It is plain HTML, CSS and JavaScript, with no build step.
 
-![Scrolling through Ondine House](docs/preview.webp)
+**View it:** <https://momonimome.github.io/magnifico/>
 
-![Ondine House at 1440px: the pool section](docs/screenshot.png)
+![Scrolling through MAGNIFICO](docs/preview.webp)
 
-<img src="docs/screenshot-mobile.png" alt="The setting section on a 390px-wide phone" width="240">
+![MAGNIFICO at 1440px: the name behind Table Mountain](docs/screenshot.png)
+
+<img src="docs/screenshot-mobile.png" alt="The hero on a 390px-wide phone" width="240">
 
 ## Features
 
-- **Scroll-scrubbed video:** 121 frames drawn on a canvas. Scrolling down plays the flight
-  forwards; scrolling up plays it in exact reverse, because every scroll position maps to
-  one frame.
-- **Smooth playback:** neighbouring frames are crossfaded by the fractional position, so
-  121 frames glide across 9,000 pixels of scroll. Lenis smooths the wheel input.
-- **Story timed to the footage:** a monotone cubic curve maps scroll to video, so each
-  section sits over what it describes, and the final frame holds under the closing CTA.
-- **Choreographed sections:** a circle wipe opens the hero, each section has its own GSAP
-  entrance, stats count up over a dark overlay, and an oversized marquee slides past.
-  A brass gauge at the bottom tracks the drone from Cliff to Living.
-- **Readable everywhere:** text sits in side zones over gradient scrims and passes WCAG AA
-  against the real video pixels. Body copy is never smaller than 1.05rem on desktop.
-- **Responsive:** phones get centred text over a dark scrim, a shorter page and a lighter
-  set of 90 frames at 960px.
-- **Reduced motion:** honours `prefers-reduced-motion` with native scrolling and fades only.
-- **No flashes:** every frame is downloaded and decoded before the loader lifts.
+- **Drawn, then lit:** there is no loader screen. The drawing spreads out from the house
+  as the first frames arrive, then the photograph soaks into it the same way.
+- **The name behind the mountain:** the giant word sits between the flight and a cut-out
+  of the first frame, so Lion's Head and Table Mountain stand in front of it. On the first
+  scroll it evaporates upward into the sky and hands over to the small nav wordmark.
+- **Scroll-scrubbed flight:** 121 frames on a canvas, crossfaded by the fractional
+  position. A monotone curve maps scroll to camera, so scrolling up replays exactly the
+  same images in reverse, and each caption sits over what it describes.
+- **SCALE 1:500 to 1:1:** one live number, logarithmic in the camera's progress.
+- **Another perspective:** a picture-in-picture shows the line drawing of the current
+  view. Hold it (or tap it on a phone, or hold Space) and the whole film becomes the drawing.
+- **One dark page:** an ink panel with three numbers rises over the film and lifts off
+  while the camera keeps flying underneath.
+- **No scrims:** text sits on paper that the canvas paints itself, as mist at the bottom
+  and a dissolve under the nav.
+- **Light on memory:** frames stay compressed and only a window around the playhead is
+  decoded, off the main thread. The drawings are decoded only while the PiP or a hold needs
+  them. The nearest frames load first.
+- **Phones:** a portrait crop with a moving focal point, a lighter set of 90 photo frames
+  (the drawings are the same on every device), and the text on solid paper below the image.
+- **Reduced motion:** native scrolling, five stills crossfaded at the beats, fades only.
+- **Fail-safe:** no third-party hosts (the libraries and the typeface are in the
+  repository). A stalled request is retried, and after 12 seconds the film starts with
+  whatever has arrived. If the scripts cannot run, the page is the name and the enquiry.
+- **Watermark-free:** every photo frame is drawn from its top 90%, so the generator's
+  watermark is never on screen. The footer discloses computer-generated imagery.
 
 ## Run it
 
 ```sh
 npm start            # http://localhost:8000/
+node test/server.js 8123   # or any port
 ```
 
 There are no dependencies to install and no build step. Any static file server pointed at
-the repository root works; opening `index.html` straight from disk does not, because the
-browser blocks the frame images over `file://`.
+the repository root works. Opening `index.html` from disk does not, because the browser
+blocks canvas access to the images over `file://`. Add `?debug` to the URL to expose
+`window.__magnifico` (scroll progress, frame, load count, Lenis, placements, a hold
+toggle).
 
 ## Test
 
 ```sh
-npm test                       # all four profiles
-node test/scroll.test.js mobile    # or just one: desktop, mobile, narrow, reduced
+npm test                                  # all profiles
+node test/scroll.test.js phone no-film    # or some: desktop, phone, small-phone, reduced, no-film
+TEST_CSS='.x { … }' npm test              # try a CSS fix without editing css/style.css
 ```
 
 The test drives an installed Chrome through the DevTools Protocol. It needs Node 22 or
-later and no npm packages; set `CHROME_PATH` if Chrome is not in its usual place.
+later and no npm packages. Set `CHROME_PATH` if Chrome is not in its usual place.
 
-| Script                 | What it does                                                    |
-| ---------------------- | --------------------------------------------------------------- |
-| `npm start`            | Serve the site at <http://localhost:8000/>                      |
-| `npm test`             | End-to-end scroll test at 1440px, 390px, 375px and reduced motion |
-| `npm run screenshots`  | Regenerate the screenshots and the WebP/MP4 previews in `docs/`  |
-| `npm run frames -- <video>` | Re-extract `frames/` and `frames-mobile/` from a video with FFmpeg |
+| Script                      | What it does                                                          |
+| --------------------------- | --------------------------------------------------------------------- |
+| `npm start`                 | Serve the site at <http://localhost:8000/>                            |
+| `npm test`                  | End-to-end test at 1440px, 390px, 375px, with reduced motion, and without GSAP |
+| `npm run screenshots`       | Regenerate the screenshots and the WebP/MP4 previews in `docs/`       |
+| `npm run frames -- <video>` | Re-extract `frames/` and `frames-mobile/` from a video with FFmpeg    |
 
-The last two need FFmpeg; set `FFMPEG_PATH` if it is not on your `PATH`.
+The last two need FFmpeg. Set `FFMPEG_PATH` if it is not on your `PATH`. No script
+regenerates `frames-line/`.
 
 ## Test results
 
-`npm test` on the development machine (Node 24.22, Chrome, Windows 11): **116 checks,
-all passing** across four profiles.
+`npm test` on the development machine (Node 24.22, Chrome 158, Windows 11), 14 December
+2026: **all 108 checks pass** across five profiles.
 
-| Profile                  | Frames | Forward / reverse                         | Tightest text contrast |
-| ------------------------ | -----: | ----------------------------------------- | ---------------------: |
-| Desktop 1440 × 900       |    121 | 15 positions revisited, 0 pixel mismatches |  6.01:1 (needs 4.5:1) |
-| Phone 390 × 844 (2×)     |     90 | 41 positions revisited, 0 pixel mismatches |  5.85:1 |
-| Small phone 375 × 667    |     90 | 41 positions revisited, 0 pixel mismatches |  5.87:1 |
-| Desktop, reduced motion  |    121 | 14 positions revisited, 0 pixel mismatches |  6.01:1 |
+| Profile                       | Checks | Frames | Forward / reverse          | Tightest text contrast        |
+| ----------------------------- | -----: | -----: | -------------------------- | ----------------------------- |
+| Desktop 1440 × 900            |  26/26 |    121 | 15 positions, 0 mismatches | 4.75:1, spec label "Land"     |
+| Phone 390 × 844 (2×, touch)   |  26/26 |     90 | 15 positions, 0 mismatches | 4.93:1, spec label "Inside"   |
+| Small phone 375 × 667 (2×)    |  26/26 |     90 | 15 positions, 0 mismatches | 5.12:1, spec label "Land"     |
+| Desktop, reduced motion       |  26/26 |    121 | 13 positions, 0 mismatches | 4.57:1, spec label "Land"     |
+| No film (GSAP blocked)        |    4/4 |      – | –                          | –                             |
 
-- **Frame for frame:** each position sampled while scrolling down is revisited in reverse
-  order, and the canvas is hashed both times. Every pair is identical.
-- **Direction:** with real wheel input, the video never steps backwards on the way down
-  (535 display frames) or forwards on the way up. The median step is 0.10 of a source
-  frame per display frame, which is why it glides.
-- **Sections:** each of the six sections is caught mid-entrance 160 ms after its trigger,
-  the stats count up to 6 · 7 · 1,240 · 2,850 · 12, and the CTA stays on screen over the
-  final frame.
-- **Contrast:** for every visible text block, the test hides the text, screenshots what is
-  behind it, and compares the text colour with the 99th-percentile brightest pixel there.
-- **Also:** the loader never lifts before every frame has decoded, there is no horizontal
-  scroll, and there are no console errors.
+What is checked:
+
+- **Boot:** every scheduled image (all photo frames and all 61 drawings, or the ten
+  reduced-motion images) is loaded in 0.7–2.0 s locally, with no console errors, and the
+  status region announces "Ready".
+- **The name:** the h1 has its accessible name, fits the viewport width, and keeps its
+  name after the letters evaporate.
+- **The flight:** under real wheel input the camera never steps backwards. The frame never
+  goes back as progress rises, and the canvas is identical on the way down and up.
+- **SCALE:** it reads 1:500 at the top, 1:1 from `p` 0.84, and never rises on the way in.
+- **Captions:** exactly the right caption shows at each beat, one at a time, and none
+  between the beats.
+- **The ink page:** it covers the screen at 0.53, and it is hidden and inert outside 0.46–0.60.
+- **The PiP:** the thumbnail reads as a drawing (at least 1% of its pixels are ink), and
+  holding it by pointer, tap or Space shows the drawing, and releasing restores the film.
+- **Resizing:** a resize, or a rotation on phones, keeps the same moment and the same frame.
+- **The enquiry:** the nav link reaches it and focuses it, and the CTA has an accessible name.
+- **Layout and contrast:** there is no horizontal overflow, and all visible text is at
+  least 4.5:1 against the pixels behind it.
+- **The watermark:** the bottom-right corner of the film is solid paper at every beat, and
+  no photo frame is ever drawn from below its top 90%. Between 510 and 770 `drawImage`
+  calls are inspected per profile.
+- **No film:** with GSAP blocked, the page falls back to the name and the enquiry, scrolls,
+  keeps an h1 with the name, and throws no script errors.
+
+How it measures:
+
+- **Frame for frame:** the `#film` canvas is hashed at 15 positions on the way down and
+  again on the way up, with immediate jumps. A second, tolerant signature is taken before
+  any forced redraw, so a stale frame left on screen would also be caught. Positions where
+  the ink page covers the film are skipped, because the hidden canvas is deliberately not
+  redrawn there.
+- **Contrast:** only text that is actually visible is measured: hidden, undisplayed or
+  faded elements and visually hidden text are left out. The test makes the text
+  transparent, screenshots what is behind it, and compares the text colour with the worst
+  5% of those pixels.
+- **Watermark corner:** the mean colour of the bottom-right corner must be within ΔE 3 of
+  the paper. On phones the sample starts at 87% of the height, below the point (86%) where
+  the mist turns solid.
+- **Watermark crop:** `CanvasRenderingContext2D.prototype.drawImage` is wrapped before the
+  page loads. Every draw of a photo frame, recognised by URL and by size, must use a source
+  rect within the top 90%.
 
 ## How it works
 
 ```
-index.html     loader, header, hero, canvas, scrims, overlay, marquee, seven sections
-css/style.css  palette and type tokens, layout zones, scrims, mobile and reduced motion
-js/app.js      preloader, scroll→frame curve, canvas renderer, section timelines
-frames/        121 WebP frames, 1280px (7.9 MB)
-frames-mobile/ 90 WebP frames, 960px (3.6 MB)
-test/          static server, DevTools driver, scroll test, screenshot and frame tools
+index.html          nav, the stage (canvases, word, captions, PiP, ink page), enquiry
+css/style.css       five colour tokens, one typeface, layout for desktop and phones
+js/app.js           loader and ink wash, scroll→camera curve, canvas compositing, PiP
+vendor/             GSAP 3.12.5, ScrollTrigger and Lenis 1.1.13
+fonts/              Archivo, variable (width 62–100, weight 400–700), Latin subset
+frames/             121 photo frames, 1280 × 720 WebP (7.9 MB)
+frames-mobile/      90 photo frames, 960 × 540 (3.6 MB)
+frames-line/        61 line-drawing frames, 960 × 486, every second frame, all devices (3.0 MB)
+test/               static server, DevTools driver, end-to-end test, screenshot and frame tools
 ```
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the decisions: why the video follows
-keyframes rather than a constant speed, how the crossfade works, how the scrims keep text
-readable, and two traps in testing canvas pages with headless Chrome.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the decisions:
+
+- the layer stack and the scroll curve;
+- the decoded-frame windows, the sky key by column scan and the ink-wash mask;
+- the mist compositing and the PiP hold;
+- reduced motion, the fail-safes and the watermark;
+- the traps in testing a canvas page in headless Chrome.
 
 ## Built with
 
-HTML, CSS and JavaScript · Canvas 2D · [GSAP](https://gsap.com) with ScrollTrigger ·
-[Lenis](https://lenis.darkroom.engineering) · FFmpeg · Bodoni Moda and Hanken Grotesk from
-Google Fonts · Node.js and the Chrome DevTools Protocol for testing.
+HTML, CSS and JavaScript · Canvas 2D and `createImageBitmap` ·
+[GSAP](https://gsap.com) with ScrollTrigger · [Lenis](https://lenis.darkroom.engineering) ·
+Archivo by Omnibus-Type · FFmpeg for the frames and line drawings · Node.js and the Chrome
+DevTools Protocol for testing.
 
 ## Licence
 
 The code is MIT ([LICENSE](LICENSE)). The video frames come from an AI-generated clip made
-with Kling AI and are not covered by that licence. The agency, the house, the people and
-the price are all fictional. [NOTICE](NOTICE) has the details and the third-party credits.
+with Kling AI, and the line-drawing frames are derived from them. Neither is covered by
+that licence. The house, the agent, the price and the contact details are fictional.
+[NOTICE](NOTICE) has the details and the third-party credits: GSAP (GreenSock standard
+licence), Lenis (MIT) and Archivo (SIL Open Font License 1.1, full text in
+[fonts/OFL.txt](fonts/OFL.txt)).

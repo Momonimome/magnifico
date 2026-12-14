@@ -1,194 +1,146 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="no-js">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ondine, Bantry Bay — Halcyon &amp; Vane</title>
-  <meta name="description" content="Ondine: a clifftop residence above Bantry Bay, Cape Town. Offered by Halcyon & Vane, private property.">
-  <meta name="theme-color" content="#151412">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>MAGNIFICO, a house above Bantry Bay, Cape Town</title>
+  <meta name="description" content="MAGNIFICO is a clifftop house above Bantry Bay, Cape Town, with six bedrooms, an eighteen-metre infinity pool and the Atlantic below. Offered privately. Viewings by appointment.">
+  <meta name="theme-color" content="#F7F6F2">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Ondine House, Bantry Bay">
-  <meta property="og:description" content="A clifftop residence held between the Atlantic and the mountain. A scroll-driven film by Halcyon &amp; Vane.">
+  <meta property="og:title" content="MAGNIFICO, Bantry Bay">
+  <meta property="og:description" content="A house that begins as a drawing. Scroll to fly in.">
   <!-- Link previews need an absolute URL. -->
-  <meta property="og:image" content="https://momonimome.github.io/ondine-house/social-preview.png">
+  <meta property="og:image" content="https://momonimome.github.io/magnifico/social-preview.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23151412'/%3E%3Ctext x='32' y='44' font-family='Didot,Bodoni 72,serif' font-size='34' text-anchor='middle' fill='%23f4f0e8'%3EH%3Ctspan fill='%23b08d57' font-style='italic'%3E%26%3C/tspan%3E%3C/text%3E%3C/svg%3E">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:ital,opsz,wght@0,6..96,400..900;1,6..96,400..700&family=Hanken+Grotesk:wght@400;500;600&display=swap">
-  <link rel="preload" as="image" href="frames/frame_0001.webp" type="image/webp">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23F7F6F2'/%3E%3Cpath d='M14 52V12h8l10 22 10-22h8v40h-7V26l-9 20h-4l-9-20v26z' fill='%231B2429'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/archivo-latin-var.woff2" as="font" type="font/woff2" crossorigin>
+  <!-- The drawing of frame 1 comes first: the house is drawn from it while the rest arrives.
+       (Frame 1's photo is fetched by the script at high priority: a fetch that adopts an in-flight
+       as=fetch preload can fail and download the frame twice.) -->
+  <link rel="preload" href="frames-line/line_0001.webp" as="image" type="image/webp">
   <link rel="stylesheet" href="css/style.css">
+  <!-- With scripts off, the page is the name and the enquiry (see .no-js in the stylesheet). -->
+  <script>document.documentElement.classList.remove("no-js");</script>
 </head>
 <body class="is-loading">
 
-  <!-- 1. Loader -->
-  <div id="loader" role="status" aria-live="polite">
-    <div class="loader-brand">
-      <span class="wordmark">Halcyon <em>&amp;</em> Vane</span>
-      <span class="loader-sub">Ondine · Bantry Bay</span>
-    </div>
-    <div class="loader-track"><div id="loader-bar"></div></div>
-    <span id="loader-percent">0%</span>
-  </div>
+  <a class="skip" href="#private-view">Skip to the private view</a>
 
-  <!-- 2. Fixed header -->
-  <header class="site-header">
-    <a class="logo" href="#top" data-goto="0" aria-label="Halcyon and Vane, back to top">
-      <span class="wordmark">Halcyon <em>&amp;</em> Vane</span>
-      <span class="logo-rule" aria-hidden="true"></span>
-      <span class="logo-sub">Private Property</span>
-    </a>
-    <nav class="site-nav" aria-label="Primary">
-      <a href="#setting" data-goto="setting">Setting</a>
-      <a href="#residence" data-goto="residence">Residence</a>
-      <a href="#interior" data-goto="interior">Interior</a>
-      <a href="#viewing" data-goto="viewing" class="nav-cta">Enquire</a>
+  <!-- Navigation: always on paper (the solid top dissolve) -->
+  <header class="nav">
+    <a class="nav-mark" href="#top" data-goto="top" aria-label="MAGNIFICO, back to the top">MAGNIFICO</a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="#private-view" data-goto="private-view">Private view</a>
+      <a href="tel:+27215550148" class="nav-tel"><span class="tel-long">+27 21 555 0148</span><span class="tel-short">Call</span></a>
     </nav>
   </header>
 
-  <!-- 3. Hero -->
-  <section class="hero-standalone" id="top" aria-label="Ondine">
-    <div class="hero-inner">
-      <span class="section-label hero-label">Bantry Bay, Cape Town</span>
-      <h1 class="hero-heading" aria-label="Ondine House">
-        <span class="word"><span class="word-inner">Ondine</span></span>
-        <span class="word word-italic"><span class="word-inner">House</span></span>
-      </h1>
-      <p class="hero-tagline">A clifftop residence held between the Atlantic and the mountain.</p>
+  <main>
+    <!-- The stage: one fixed scene, driven by a single scroll progress value -->
+    <div class="stage" id="top">
+      <canvas id="film" aria-hidden="true"></canvas>
+
+      <h1 class="word" tabindex="-1" aria-label="MAGNIFICO, a clifftop house above Bantry Bay, Cape Town"><span class="l" aria-hidden="true">M</span><span class="l" aria-hidden="true">A</span><span class="l" aria-hidden="true">G</span><span class="l" aria-hidden="true">N</span><span class="l" aria-hidden="true">I</span><span class="l" aria-hidden="true">F</span><span class="l" aria-hidden="true">I</span><span class="l" aria-hidden="true">C</span><span class="l" aria-hidden="true">O</span></h1>
+
+      <canvas id="cut" aria-hidden="true"></canvas>
+      <canvas id="ghost" aria-hidden="true"></canvas>
+
+      <!-- Hero text: bottom-left caption, bottom-right line -->
+      <div class="hero-text">
+        <p class="caption hero-caption" id="hero-caption">
+          <span class="cl"><span class="cl-i" data-loader-a>Drawing the house</span></span>
+          <span class="cl"><span class="cl-i" data-loader-b aria-hidden="true">0%</span></span>
+        </p>
+        <p class="hero-line">A house on the granite above Bantry&nbsp;Bay, with Lion’s Head behind it and the Atlantic below.</p>
+        <div class="scroll-cue" aria-hidden="true"><span>Scroll</span><i></i></div>
+      </div>
+      <p class="visually-hidden" role="status" id="load-status"></p>
+
+      <!-- Flight UI: captions, the SCALE readout, the drawing PiP -->
+      <div class="beats" aria-hidden="true">
+        <div class="captions">
+          <p class="caption beat" data-from="0.16" data-to="0.29"><span class="cl"><span class="cl-i">The city ends</span></span><span class="cl"><span class="cl-i">in granite.</span></span></p>
+          <p class="caption beat" data-from="0.32" data-to="0.45"><span class="cl"><span class="cl-i">The pool has</span></span><span class="cl"><span class="cl-i">no far edge.</span></span></p>
+          <p class="caption beat" data-from="0.61" data-to="0.71"><span class="cl"><span class="cl-i">One curve of glass,</span></span><span class="cl"><span class="cl-i">end to end.</span></span></p>
+          <p class="caption beat" data-from="0.785" data-to="0.86"><span class="cl"><span class="cl-i">One to one.</span></span><span class="cl"><span class="cl-i">You are inside it.</span></span></p>
+        </div>
+        <div class="scale">
+          <span class="scale-label">Scale</span>
+          <span class="scale-value"><span class="scale-one">1:</span><span data-scale>500</span></span>
+        </div>
+      </div>
+
+      <button class="pip" type="button" aria-pressed="false">
+        <span class="pip-chip"><span class="pip-fine">Hold — drawing</span><span class="pip-coarse">Tap — drawing</span><span class="visually-hidden"> (shows this view as the architect’s drawing)</span></span>
+        <span class="pip-frame"><canvas id="pip"></canvas></span>
+      </button>
+
+      <!-- The ink page: one dark page that rises over the film -->
+      <section class="ink-page" aria-hidden="true">
+        <div class="ink-inner">
+          <p class="ink-eyebrow" id="ink-eyebrow">The house in three numbers</p>
+          <p class="ink-para">Board-formed concrete and one long curve of glass, set into a granite ledge above the Atlantic. Lion’s Head behind, the city twelve minutes away, and nothing to the west but water.</p>
+          <ul class="ink-rows">
+            <li class="ink-row"><span class="ink-rule"></span><span class="ink-mask"><span class="ink-num">6</span></span><span class="ink-mask"><span class="ink-label">Bedrooms, all facing west</span></span></li>
+            <li class="ink-row"><span class="ink-rule"></span><span class="ink-mask"><span class="ink-num">18<small> m</small></span></span><span class="ink-mask"><span class="ink-label">Infinity edge</span></span></li>
+            <li class="ink-row"><span class="ink-rule"></span><span class="ink-mask"><span class="ink-num">40<small> m</small></span></span><span class="ink-mask"><span class="ink-label">Above the tide</span></span></li>
+          </ul>
+        </div>
+      </section>
     </div>
-    <div class="scroll-cue" aria-hidden="true">
-      <span>Scroll to arrive</span>
-      <span class="scroll-cue-line"></span>
+
+    <!-- Scroll length for the flight. The list is what a screen reader hears. -->
+    <div class="film" id="film-track">
+      <ol class="visually-hidden">
+        <li><h2>The city ends in granite.</h2><p>The house sits on a ledge forty metres above Bantry Bay.</p></li>
+        <li><h2>The pool has no far edge.</h2><p>An eighteen-metre infinity pool runs to the cliff.</p></li>
+        <li><h2>The house in three numbers.</h2><p>Board-formed concrete and one long curve of glass, set into a granite ledge above the Atlantic, with Lion’s Head behind. Six bedrooms, all facing west. An eighteen-metre infinity edge. Forty metres above the tide.</p></li>
+        <li><h2>One curve of glass, end to end.</h2><p>The balcony follows the whole façade.</p></li>
+        <li><h2>One to one.</h2><p>The camera enters the double-height living room.</p></li>
+      </ol>
+      <p class="visually-hidden">The scale moves from 1:500 on the drawing to 1:1 inside the living room.</p>
     </div>
-  </section>
 
-  <!-- 4. Canvas -->
-  <div class="canvas-wrap" aria-hidden="true">
-    <canvas id="canvas"></canvas>
-  </div>
-
-  <!-- Readability scrims (fixed, driven by scroll) -->
-  <div class="scrim scrim-left" aria-hidden="true"></div>
-  <div class="scrim scrim-right" aria-hidden="true"></div>
-  <div class="scrim scrim-sand" aria-hidden="true"></div>
-  <div class="scrim scrim-center" aria-hidden="true"></div>
-
-  <!-- 5. Overlay -->
-  <div id="dark-overlay" aria-hidden="true"></div>
-
-  <!-- 6. Marquee -->
-  <div class="marquee-wrap" data-scroll-speed="-28" data-enter="9" data-leave="22" aria-hidden="true">
-    <div class="marquee-text">Atlantic Seaboard <i>·</i> Bantry Bay <i>·</i> Cape Town <i>·</i> Atlantic Seaboard <i>·</i> Bantry Bay <i>·</i></div>
-  </div>
-
-  <!-- Signature: the approach gauge -->
-  <div class="approach" aria-hidden="true">
-    <div class="approach-track"><span class="approach-fill"></span><span class="approach-dot"></span></div>
-    <ol class="approach-stops">
-      <li data-at="0">Cliff</li>
-      <li data-at="0.3">Pool</li>
-      <li data-at="0.56">Façade</li>
-      <li data-at="0.78">Living</li>
-    </ol>
-  </div>
-
-  <!-- 7. Scroll container -->
-  <main id="scroll-container">
-
-    <section class="scroll-section align-left" id="setting"
-             data-enter="20" data-leave="32" data-animation="slide-left" data-scrim="left">
-      <div class="section-inner">
-        <h2 class="section-heading">Where the city ends in stone and sea.</h2>
-        <p class="section-body">Ondine sits on a granite ledge above Bantry Bay. Lion’s Head rises behind it, Table Mountain holds the skyline, and to the west there is only the Atlantic.</p>
-        <p class="section-note">33.92° S · 18.38° E — 40 m above the tide line</p>
-      </div>
-    </section>
-
-    <section class="scroll-section align-right" id="outdoor"
-             data-enter="34" data-leave="46" data-animation="clip-reveal" data-scrim="right">
-      <div class="section-inner">
-        <h2 class="section-heading">A pool that runs to the horizon.</h2>
-        <p class="section-body">An eighteen-metre infinity edge, cantilevered over the rocks. Bleached-oak terraces step out from every room, so mornings begin outside and evenings end there.</p>
-        <p class="section-note">Heated infinity pool · 340 m² of terrace</p>
-      </div>
-    </section>
-
-    <section class="scroll-section section-stats" id="residence"
-             data-enter="48" data-leave="60" data-animation="scale-up" data-scrim="none">
-      <div class="section-inner stats-inner">
-        <div class="stats-grid">
-          <div class="stat">
-            <span class="stat-figure"><span class="stat-number" data-value="6" data-decimals="0">6</span></span>
-            <span class="stat-label">Bedrooms, en suite</span>
-          </div>
-          <div class="stat">
-            <span class="stat-figure"><span class="stat-number" data-value="7" data-decimals="0">7</span></span>
-            <span class="stat-label">Bathrooms</span>
-          </div>
-          <div class="stat">
-            <span class="stat-figure"><span class="stat-number" data-value="1240" data-decimals="0">1,240</span><span class="stat-suffix">m²</span></span>
-            <span class="stat-label">Interior floor area</span>
-          </div>
-          <div class="stat">
-            <span class="stat-figure"><span class="stat-number" data-value="2850" data-decimals="0">2,850</span><span class="stat-suffix">m²</span></span>
-            <span class="stat-label">Clifftop plot</span>
-          </div>
-          <div class="stat">
-            <span class="stat-figure"><span class="stat-number" data-value="12" data-decimals="0">12</span><span class="stat-suffix">min</span></span>
-            <span class="stat-label">To the city centre</span>
-          </div>
+    <section class="private" id="private-view" aria-labelledby="private-title" tabindex="-1">
+      <div class="private-grid">
+        <p class="private-label">Private view</p>
+        <div class="private-main">
+          <h2 class="private-title" id="private-title">Six bedrooms, one long curve of glass, and the whole Atlantic at the end of the room.</h2>
+          <a class="sign" href="mailto:private@magnifico.example?subject=Private%20viewing%20%E2%80%94%20MAGNIFICO">
+            <span class="sign-text">Sign for a private viewing <span aria-hidden="true">→</span></span>
+            <span class="sign-rule" aria-hidden="true"></span>
+            <svg class="sign-squiggle" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path d="M2 30 C 30 8, 48 36, 70 20 S 104 6, 118 24 S 150 34, 168 14 S 196 4, 214 26 C 226 38, 240 10, 262 18 S 300 32, 330 20 S 376 16, 398 22" /></svg>
+          </a>
         </div>
-      </div>
-    </section>
-
-    <section class="scroll-section align-left" id="architecture"
-             data-enter="62" data-leave="72" data-animation="slide-right" data-scrim="left">
-      <div class="section-inner">
-        <h2 class="section-heading">Curved glass. No&nbsp;threshold.</h2>
-        <p class="section-body">The façade follows the cliff in one sweep of board-formed concrete and floor-to-ceiling glass. The doors slide away into the walls, and terrace and living room become a single floor.</p>
-        <p class="section-note">Atelier Ndlovu Maas · Completed 2024</p>
-      </div>
-    </section>
-
-    <section class="scroll-section align-right" id="interior"
-             data-enter="74" data-leave="84" data-animation="rotate-in" data-scrim="right">
-      <div class="section-inner">
-        <h2 class="section-heading">A room the height of two.</h2>
-        <p class="section-body">The living room rises through both floors and fills with western light. Travertine underfoot, white oak in the joinery, linen at the glass: materials chosen to age quietly.</p>
-        <p class="section-note">Double-height living · Travertine &amp; white oak</p>
-      </div>
-    </section>
-
-    <section class="scroll-section align-right section-cta" id="viewing"
-             data-enter="88" data-leave="100" data-animation="clip-left" data-persist="true" data-scrim="sand">
-      <div class="section-inner">
-        <h2 class="section-heading">See the light for yourself.</h2>
-        <div class="section-body price">
-          <span class="price-label">Asking price</span>
-          <span class="price-value">R 148 000 000</span>
+        <div class="private-side">
+          <dl class="spec">
+            <div><dt>Asking price</dt><dd>R 148 000 000</dd></div>
+            <div><dt>Bedrooms</dt><dd>6, all en suite</dd></div>
+            <div><dt>Bathrooms</dt><dd>7</dd></div>
+            <div><dt>Inside</dt><dd>1 240 m²</dd></div>
+            <div><dt>Land</dt><dd>2 850 m²</dd></div>
+            <div><dt>Pool</dt><dd>18 m, infinity edge</dd></div>
+            <div><dt>To the city</dt><dd>12 minutes</dd></div>
+          </dl>
+          <address class="agent">
+            <span class="agent-name">Naledi Fourie</span>
+            <span class="agent-role">Private Office, Atlantic Seaboard</span>
+            <a href="tel:+27215550148">+27 21 555 0148</a>
+            <a href="mailto:private@magnifico.example">private@magnifico.example</a>
+          </address>
         </div>
-        <a class="cta-button" href="mailto:viewings@halcyonvane.co.za?subject=Private%20viewing%20%E2%80%94%20Ondine%2C%20Bantry%20Bay">
-          <span>Book a private viewing</span>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
-        </a>
-        <div class="section-note agent">
-          <span class="agent-name">Amara Castellan</span>
-          <span class="agent-role">Principal, Atlantic Seaboard</span>
-          <a href="tel:+27215550148">+27 21 555 0148</a>
-          <a href="mailto:amara@halcyonvane.co.za">amara@halcyonvane.co.za</a>
-        </div>
+        <p class="fine">© 2026 MAGNIFICO · A fictional listing · Computer-generated imagery</p>
       </div>
+      <p class="word word-end" aria-hidden="true"><span class="l">M</span><span class="l">A</span><span class="l">G</span><span class="l">N</span><span class="l">I</span><span class="l">F</span><span class="l">I</span><span class="l">C</span><span class="l">O</span></p>
     </section>
-
   </main>
 
-  <div class="grain" aria-hidden="true"></div>
-
-  <script src="https://cdn.jsdelivr.net/npm/lenis@1.1.13/dist/lenis.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/ScrollTrigger.min.js"></script>
-  <script src="js/app.js"></script>
+  <!-- Lenis 1.1.13 (MIT) and GSAP 3.12.5 with ScrollTrigger (GreenSock standard licence), self-hosted -->
+  <script src="vendor/lenis.min.js"></script>
+  <script src="vendor/gsap.min.js"></script>
+  <script src="vendor/ScrollTrigger.min.js"></script>
+  <script src="js/app.js" onerror="document.documentElement.classList.add('no-film');document.body.classList.remove('is-loading')"></script>
 </body>
 </html>

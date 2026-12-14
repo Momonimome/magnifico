@@ -52,5 +52,5 @@ export function serve(port = DEFAULT_PORT) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { port } = await serve(Number(process.argv[2] ?? process.env.PORT ?? DEFAULT_PORT));
-  console.log(`Ondine House at http://localhost:${port}/`);
+  console.log(`MAGNIFICO at http://localhost:${port}/`);
 }
