@@ -1,7 +1,7 @@
 {
-  "name": "ondine-house",
+  "name": "magnifico",
   "version": "1.0.0",
-  "description": "A scroll-driven luxury property landing page: a drone video scrubbed frame by frame on a canvas, with GSAP-choreographed editorial typography.",
+  "description": "MAGNIFICO: a scroll-driven property film that begins as an architect's drawing. A drone flight scrubbed frame by frame on a canvas, out of white paper.",
   "type": "module",
   "license": "MIT",
   "private": true,

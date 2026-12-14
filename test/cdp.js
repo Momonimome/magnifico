@@ -30,7 +30,7 @@ function findChrome() {
  */
 export async function launch({ width = 1440, height = 900, dpr = 1, mobile = false, reducedMotion = false } = {}) {
   const port = 9300 + Math.floor(Math.random() * 500);
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ondine-cdp-'));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'magnifico-cdp-'));
   const proc = spawn(
     findChrome(),
     ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--hide-scrollbars',
@@ -43,7 +43,7 @@ export async function launch({ width = 1440, height = 900, dpr = 1, mobile = fal
     if (!targets.some((t) => t.type === 'page')) await sleep(200);
   }
   const page = targets.find((t) => t.type === 'page');
-  if (!page) { proc.kill(); throw new Error('Chrome did not expose a page target'); }
+  if (!page) { proc.kill(); setTimeout(() => fs.rmSync(profile, { recursive: true, force: true }), 500); throw new Error('Chrome did not expose a page target'); }
 
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r) => ws.addEventListener('open', r, { once: true }));
@@ -92,6 +92,18 @@ export async function launch({ width = 1440, height = 900, dpr = 1, mobile = fal
   };
   const wheel = (dy) => send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: width / 2, y: height / 2, deltaX: 0, deltaY: dy });
   const on = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
-  const close = () => { try { ws.close(); } catch { /* already closed */ } proc.kill(); };
+  // Close Chrome, then delete its throwaway profile (once the process has let go of its files).
+  const close = () => new Promise((resolve) => {
+    try { ws.close(); } catch { /* already closed */ }
+    const rm = () => {
+      for (let i = 0; i < 5; i++) {
+        try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch { /* still locked: retry */ }
+      }
+      resolve();
+    };
+    if (proc.exitCode !== null) return rm();
+    proc.once('exit', () => setTimeout(rm, 200));
+    proc.kill();
+  });
   return { send, evaluate, screenshot, wheel, on, close, errors, width, height };
 }

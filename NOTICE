@@ -1,24 +1,66 @@
-Ondine House
+MAGNIFICO
 Copyright (c) 2026 usman. Code released under the MIT License (see LICENSE).
 
 Fiction
-  Halcyon & Vane, Ondine House, Atelier Ndlovu Maas and Amara Castellan are
-  invented for this project. The property, price, figures and contact details
-  are placeholders, not a real listing.
+  MAGNIFICO, the house, Naledi Fourie and the Private Office, Atlantic
+  Seaboard are invented for this project. The property, price, figures and
+  contact details (a 555 telephone number and an .example email domain) are
+  placeholders, not a real listing. Swap in contact details you control
+  before publishing.
 
 Video frames, frames/*.webp and frames-mobile/*.webp
   Extracted with FFmpeg from an AI-generated drone video made with Kling AI.
-  The Kling AI watermark is visible in the lower-right corner of each frame.
-  The frames, and the screenshots and previews in docs/ that show them, are
-  not covered by the MIT License; their use is subject to Kling AI's terms.
+  The source frames carry the Kling AI watermark in their lower-right corner.
+  The site never shows it: every photo frame is drawn from its top 90% only
+  (the crop is applied at draw time), and the page footer discloses that the
+  imagery is computer-generated. The frames are left untouched on disk.
 
-Third-party code (loaded from the jsDelivr CDN, not redistributed here)
-  GSAP 3.12.5 and ScrollTrigger, by GreenSock
+Line-drawing frames, frames-line/*.webp
+  Derived from the video frames above with FFmpeg (crop to the top 90%,
+  edge detection, ink on paper). They contain no watermark pixels.
+
+  The video frames, the line-drawing frames, and the screenshots and previews
+  in docs/ that show them are not covered by the MIT License; their use is
+  subject to Kling AI's terms.
+
+Third-party code, redistributed unmodified in vendor/
+  GSAP 3.12.5 and ScrollTrigger 3.12.5 (vendor/gsap.min.js,
+  vendor/ScrollTrigger.min.js), by GreenSock
+    Copyright 2024, GreenSock. All rights reserved.
     Licence: GSAP Standard License, https://gsap.com/standard-license
-  Lenis 1.1.13, by darkroom.engineering
-    Licence: MIT, https://github.com/darkroomengineering/lenis
+    (the licence header is kept at the top of each file)
 
-Typefaces (served by Google Fonts, not redistributed here)
-  Bodoni Moda, by Owen Earl (indestructible type*), SIL Open Font License 1.1
-  Hanken Grotesk, by Alfredo Marco Pradil (Hanken Design Co.),
-    SIL Open Font License 1.1
+  Lenis 1.1.13 (vendor/lenis.min.js), by darkroom.engineering
+    https://github.com/darkroomengineering/lenis
+
+    The MIT License
+
+    Copyright (c) 2024 darkroom.engineering
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the
+    "Software"), to deal in the Software without restriction, including
+    without limitation the rights to use, copy, modify, merge, publish,
+    distribute, sublicense, and/or sell copies of the Software, and to
+    permit persons to whom the Software is furnished to do so, subject to
+    the following conditions:
+
+    The above copyright notice and this permission notice shall be included
+    in all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+    OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+    IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+    TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+    SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Typeface, redistributed in fonts/archivo-latin-var.woff2
+  Archivo, by Omnibus-Type: a Latin subset of the variable font, width axis
+  62-100 and weight axis 400-700, self-hosted.
+    Copyright 2020 The Archivo Project Authors
+    (https://github.com/Omnibus-Type/Archivo)
+    Licence: SIL Open Font License, Version 1.1,
+    https://openfontlicense.org (the full licence text must accompany the
+    font file; see fonts/OFL.txt)

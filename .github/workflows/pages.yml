@@ -25,7 +25,7 @@ jobs:
       - name: Assemble the static site (no build step; the source is the site)
         run: |
           mkdir _site
-          cp -r index.html css js frames frames-mobile LICENSE NOTICE _site/
+          cp -r index.html css js vendor fonts frames frames-mobile frames-line LICENSE NOTICE _site/
           cp docs/social-preview.png _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
