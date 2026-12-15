@@ -12,6 +12,8 @@
     "start": "node test/server.js",
     "test": "node test/scroll.test.js",
     "screenshots": "node test/screenshots.js",
-    "frames": "node test/extract-frames.js"
+    "frames": "node test/extract-frames.js",
+    "drawings": "node test/render-drawings.js",
+    "windows": "node test/windows.js"
   }
 }

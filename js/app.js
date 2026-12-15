@@ -17,7 +17,10 @@
   }
   gsap.registerPlugin(ScrollTrigger);
 
-  const isMobileAssets = matchMedia("(max-width: 767px)").matches;   // asset set is fixed per load
+  // The phone layout is decided by the same media query as the CSS, so script and stylesheet can never disagree
+  // (at a fractional width such as 767.5px, from browser zoom, a rounded clientWidth and max-width: 767px did).
+  const PHONE = matchMedia("(max-width: 767.98px)");
+  const isMobileAssets = PHONE.matches;   // asset set is fixed per load
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const coarse = matchMedia("(pointer: coarse)").matches;
   const lowPower = (navigator.hardwareConcurrency || 8) <= 4;
@@ -32,6 +35,7 @@
   const lineAt = f => (f / (FRAME_COUNT - 1)) * (LINE_COUNT - 1);       // photo index → line index (fractional)
   const frameOfLine = k => (k * (FRAME_COUNT - 1)) / (LINE_COUNT - 1);  // line index → photo index
   const SRC_CROP = 0.9;           // every photo is drawn from its top 90%: the bottom strip carries a watermark
+  const SRC_W = isMobileAssets ? 960 : 1280, SRC_CH = isMobileAssets ? 486 : 648;   // a photo frame, cropped at decode
   const ASPECT = 1280 / 648;      // the cropped aspect (identical for the 960×486 mobile crop)
   const DPR_CAP = isMobileAssets ? 1.5 : 2;
   const PAPER = "rgb(247,246,242)";
@@ -52,6 +56,20 @@
   // Reduced motion: five stills instead of a scrub.
   const STILLS = isMobileAssets ? [0, 24, 44, 62, 89] : [0, 32, 58, 84, 120];
   const stillFor = p => (p < 0.14 ? 0 : p < 0.30 ? 1 : p < 0.53 ? 2 : p < 0.72 ? 3 : 4);
+  // The ink page's figures are windows onto what they count, in the frame under the page. Per figure, keyed by camera
+  // progress: [v, cx, cy, s], the crop's centre in the cropped frame (0..1) and its width as a share of the frame's;
+  // its height follows the figure's box. One table serves both frame sets, because the flight is the same.
+  const WINDOWS = [
+    [[0.49, 0.82, 0.62, 0.14], [0.60, 0.94, 0.84, 0.14]],   // 6: the lit bedroom glazing
+    [[0.49, 0.18, 0.90, 0.20], [0.60, 0.07, 0.95, 0.13]],   // 18 m: the pool
+    // 40 m: the Atlantic breaking on the granite below the cliff
+    [[0.49, 0.08, 0.75, 0.15], [0.55, 0.10, 0.72, 0.13], [0.60, 0.11, 0.70, 0.10]],
+  ];
+  // How much photograph each window shows over paper: (1 - a)·paper + a·photo. At most 0.8, so the lifted crop never
+  // falls below the ink in any channel (0.2 · 242 = 48 > 41) and darken leaves the ink around the glyphs exact.
+  // Set by test/windows.js --write: the largest a at which the darkest 5% of every crop under the page is still 3.2:1
+  // on the ink (large text needs 3:1; the margin covers the resampling and the glyphs' own share of the crop).
+  const WIN_ALPHA = [0.56, 0.60, 0.68];
 
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -80,9 +98,18 @@
   const stage = $(".stage");
   const track = $(".film");
   const film = $("#film"), fctx = film.getContext("2d", { alpha: false });
+  // The drawing is drawn live from the photo frames where WebGL2 allows (js/draw-gl.js), and copied into the 2D
+  // canvases. Without it (no WebGL2, ?gl=0, the file missing) the prerendered frames-line/ are drawn as before.
+  // The renderer is made in boot(), once the first frames are on their way, and is used once it knows its tier.
+  let DRAW = null;
+  const live = () => (DRAW && DRAW.tier && !DRAW.lost ? DRAW : null);   // a lost context falls back to the 2D drawings
+  const liveDrawing = () => !!live() && DRAW.tier === "gl";            // drawn from the photographs, not re-thresholded
   const cut = $("#cut"), cctx = cut.getContext("2d");
   const ghost = $("#ghost"), gctx = ghost.getContext("2d");
-  const pipCanvas = $("#pip"), pctx = pipCanvas.getContext("2d", { alpha: false, willReadFrequently: true });
+  // the 2D thumbnail is levelled through getImageData; the live one never reads back. So its context is made at its
+  // first drawing, once the renderer has settled.
+  const pipCanvas = $("#pip");
+  let pctx = null;
   const word = $(".stage .word"), letters = $$(".l", word);
   const endWord = $(".word-end"), endLetters = $$(".l", endWord);
   const nav = $(".nav"), navMark = $(".nav-mark");
@@ -91,6 +118,9 @@
   const beats = $(".beats"), scaleEl = $("[data-scale]");
   const pip = $(".pip");
   const inkPage = $(".ink-page");
+  // key: what the canvas last drew (frame | size | bitmap), so it redraws only on a whole-frame change
+  const inkWins = $$(".ink-win", inkPage).map((c, k) => ({ c, ctx: null, key: "", img: null, at: [1, 2, 3].map(j => keyed(WINDOWS[k].map(x => [x[0], x[j]]))) }));
+  let winOn = false;
   const privateView = $("#private-view");
 
   /* ---------- monotone cubic (Fritsch–Carlson) ---------- */
@@ -153,37 +183,65 @@
   }
   const loadPhoto = (i, priority) => (canBitmap ? loadBlob(photoSrc(i), priority) : loadImage(photoSrc(i)));
   const loadLine = k => (canBitmap ? loadBlob(lineSrc(k)) : loadImage(lineSrc(k)));
-  const decode = blob => createImageBitmap(blob).then(b => { b.__src = blob.__src; return b; });
+  const decodeLine = blob => createImageBitmap(blob).then(b => { b.__src = blob.__src; return b; });
+  // A photo is decoded from its top 90% only, so the watermark rows never exist in memory, on the GPU or in a texture.
+  const decodePhoto = blob => createImageBitmap(blob, 0, 0, SRC_W, SRC_CH).then(b => { b.__src = blob.__src; b.__cropped = true; return b; });
 
   // A decoded window over a store of frames. get(i) returns something drawable, or null.
-  function decodedWindow(store) {
+  // While the playhead moves, the window leans ahead of it: a fast flick outruns a centred window's
+  // front half within a few frames, while the frames behind are the ones just shown.
+  function decodedWindow(store, decode, onReady) {
     const m = new Map();                     // index → ImageBitmap, or null while it decodes
+    const n = store.length;
+    let dir = 0, lastC = null;               // direction of travel: 1 forward, -1 back, 0 not yet moved
     const get = i => { const b = m.get(i); if (b) return b; const x = store[i]; return x && !(x instanceof Blob) ? x : null; };
     function ensure(c, rad, want) {
       if (!canBitmap) return;
       c = Math.round(c);
-      const inWin = i => (want ? want.has(i) : Math.abs(i - c) <= rad);
+      let lo = c - rad, hi = c + rad;
+      if (!want) {
+        if (lastC !== null && c !== lastC) dir = Math.sign(c - lastC);
+        lastC = c;
+        // same size, another shape: a quarter behind, the rest ahead (mirrored when scrolling up),
+        // shifted off the ends of the flight so it always holds 2·rad + 1 frames
+        const back = dir ? Math.ceil(rad / 4) : rad, ahead = dir ? 2 * rad - back : rad;
+        lo = dir >= 0 ? c - back : c - ahead; hi = dir >= 0 ? c + ahead : c + back;
+        if (hi > n - 1) { lo -= hi - (n - 1); hi = n - 1; }
+        if (lo < 0) { hi = Math.min(n - 1, hi - lo); lo = 0; }
+      }
+      const inWin = i => (want ? want.has(i) : i >= lo && i <= hi);
       // The old window is closed only once the new one has a frame to show,
       // so a long jump (a scrollbar drag, End) never shows bare paper.
       let ready = false;
       for (const [i, b] of m) if (b && inWin(i)) { ready = true; break; }
       if (ready) for (const [i, b] of m) if (!inWin(i)) { b && b.close(); m.delete(i); }
+      // nearest first: the frame itself, the next two in the direction of travel and the one behind,
+      // then the rest ahead, then the rest behind
       const order = want ? [...want] : [];
-      if (!want) for (let d = 0; d <= rad; d++) { order.push(c + d); if (d) order.push(c - d); }
+      if (!want && !dir) for (let d = 0; d <= rad; d++) { order.push(c + d); if (d) order.push(c - d); }
+      else if (!want) {
+        order.push(c, c + dir, c + 2 * dir, c - dir);
+        for (let i = c + 3 * dir; i >= lo && i <= hi; i += dir) order.push(i);
+        for (let i = c - 2 * dir; i >= lo && i <= hi; i -= dir) order.push(i);
+      }
       for (const i of order) {
         const x = store[i];
-        if (i < 0 || i >= store.length || m.has(i) || !(x instanceof Blob)) continue;
+        if (!inWin(i) || i < 0 || i >= n || m.has(i) || !(x instanceof Blob)) continue;
         m.set(i, null);
         decode(x).then(b => {
-          if (m.has(i) && m.get(i) === null) { m.set(i, b); stateKey = ""; pipKey = ""; }
+          b.__i = i;
+          if (m.has(i) && m.get(i) === null) { m.set(i, b); onReady(); }
           else b.close();
         }, () => { m.delete(i); if (store[i] === x) store[i] = null; });   // not an image: dropped, not retried
       }
     }
     function clear() { for (const b of m.values()) b && b.close(); m.clear(); }
-    return { get, ensure, clear, n: store.length };
+    return { get, ensure, clear, n, get dir() { return dir; } };
   }
-  const PHOTOS = decodedWindow(photos), LINES = decodedWindow(lines);
+  // a decoded frame redraws only what shows it: the film shows the drawings only during a hold, the PiP the photographs
+  // (or, drawn live, the drawing of a photograph: then only a thumbnail drawn from a stand-in is redrawn)
+  const PHOTOS = decodedWindow(photos, decodePhoto, () => { stateKey = ""; if (hold.v > 0.5 || pipStandIn) pipKey = ""; });
+  const LINES = decodedWindow(lines, decodeLine, () => { pipKey = ""; if (hold.v > 0) stateKey = ""; });
   const WIN = isMobileAssets ? 8 : 10;       // photo frames each side of the playhead
   const LWIN = 3;                            // drawings each side, only while the PiP or the hold needs them
   const STILL_SET = new Set(STILLS);
@@ -211,12 +269,14 @@
     }),
   });
 
+  // Drawn live, the only drawing fetched besides the loader's is the last one (the ending's).
   function buildQueues() {
-    const lineOf = i => Math.round(lineAt(i));
+    const lineOf = i => Math.round(lineAt(i)), drawn = liveDrawing();
+    const endOnly = drawn ? [job("l", LINE_COUNT - 1)] : [];
     if (reduceMotion) {
       const gate = [];
-      STILLS.filter(i => i > 0).forEach(i => { gate.push(job("p", i)); gate.push(job("l", lineOf(i))); });
-      return { gate, rest: [] };
+      STILLS.filter(i => i > 0).forEach(i => { gate.push(job("p", i)); if (!drawn) gate.push(job("l", lineOf(i))); });
+      return { gate, rest: endOnly };
     }
     // The gate covers the hero and the descent to the ledge. Everything else, the drawings included
     // (none is seen before the flight starts), streams in behind the wash, nearest the playhead first.
@@ -224,7 +284,8 @@
     const gate = [], rest = [];
     for (let i = 1; i < G; i++) gate.push(job("p", i));
     for (let i = G; i < FRAME_COUNT; i++) rest.push(job("p", i));
-    for (let k = 1; k < LINE_COUNT; k++) rest.push(job("l", k));
+    if (drawn) rest.push(...endOnly);
+    else for (let k = 1; k < LINE_COUNT; k++) rest.push(job("l", k));
     return { gate, rest };
   }
 
@@ -233,10 +294,11 @@
     const pending = jobs.slice();
     const take = () => {
       if (!booted || pending.length < 2) return pending.shift();
-      const c = playhead();
+      const c = playhead(), dir = PHOTOS.dir || 1;
       let bi = 0, bd = Infinity;
       for (let i = 0; i < pending.length; i++) {
-        const d = pending[i].fi >= c ? pending[i].fi - c : (c - pending[i].fi) * 1.5;   // ahead first
+        const o = pending[i].fi - c;
+        const d = o * dir >= 0 ? Math.abs(o) : Math.abs(o) * 1.5;   // ahead of the direction of travel first
         if (d < bd) { bd = d; bi = i; }
       }
       return pending.splice(bi, 1)[0];
@@ -250,8 +312,10 @@
   // so bright rock and city lights below the ridge can never be punched out.
   const natW = img => img.naturalWidth || img.width;
   const natH = img => img.naturalHeight || img.height;
+  // the height a photo is drawn from: all of a bitmap cropped at decode, the top 90% of anything else
+  const cropH = img => (img.__cropped ? natH(img) : Math.round(natH(img) * SRC_CROP));
   function buildKey(img) {
-    const sw = natW(img), sh = Math.round(natH(img) * SRC_CROP);
+    const sw = natW(img), sh = cropH(img);
     const c = document.createElement("canvas");
     c.width = sw; c.height = sh;
     const x = c.getContext("2d", { willReadFrequently: true });
@@ -322,8 +386,10 @@
   }
 
   /* ---------- the ink-wash field (loader → photograph) ---------- */
+  // field: the wash's (distance from the house plus noise); noise: its noise term alone, which the live drawing
+  // spreads through from the PiP
   const FW = 240, FH = 122;
-  const field = (() => {
+  const { field, noise } = (() => {
     let s = 7919;
     const rnd = () => { s |= 0; s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
     const octave = cell => {
@@ -338,14 +404,15 @@
     };
     const n1 = octave(24), n2 = octave(8);
     const HX = 0.6 * FW, HY = 0.5 * FH, maxD = Math.hypot(FW, FH) * 0.62;
-    const out = new Float32Array(FW * FH);
-    let lo = Infinity, hi = -Infinity;
+    const out = new Float32Array(FW * FH), nz = new Float32Array(FW * FH);
+    let lo = Infinity, hi = -Infinity, nlo = Infinity, nhi = -Infinity;
     for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) {
-      const v = 0.62 * Math.hypot(x - HX, (y - HY) * 1.4) / maxD + 0.38 * (0.7 * n1(x, y) + 0.3 * n2(x, y));
+      const n = 0.7 * n1(x, y) + 0.3 * n2(x, y), v = 0.62 * Math.hypot(x - HX, (y - HY) * 1.4) / maxD + 0.38 * n;
       out[y * FW + x] = v; lo = Math.min(lo, v); hi = Math.max(hi, v);
+      nz[y * FW + x] = n; nlo = Math.min(nlo, n); nhi = Math.max(nhi, n);
     }
-    for (let i = 0; i < out.length; i++) out[i] = (out[i] - lo) / (hi - lo);
-    return out;
+    for (let i = 0; i < out.length; i++) { out[i] = (out[i] - lo) / (hi - lo); nz[i] = (nz[i] - nlo) / (nhi - nlo); }
+    return { field: out, noise: nz };
   })();
   const maskCanvas = document.createElement("canvas");
   maskCanvas.width = FW; maskCanvas.height = FH;
@@ -364,6 +431,7 @@
      Layout: the word, the AIR (hero) and FILM placements, the mist
      ========================================================================== */
   let W = 0, H = 0, dpr = 1, mobile = false;
+  let pipC = { x: 0, y: 0 };                 // the PiP's centre on the stage, where the live drawing spreads from
   let wordTop = 76, capH = 180, capRatio = 0.72, fontAsc = 0.95, fontDesc = 0.25;
   const off = document.createElement("canvas"), octx = off.getContext("2d");
 
@@ -397,17 +465,21 @@
 
   function layout() {
     W = stage.clientWidth; H = stage.clientHeight;
-    mobile = W < 768;
+    mobile = PHONE.matches;
     dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
     // the cut-out and the ghost only hold a backing store while they have something to show
     size(film, true); size(cut, !cutHidden); size(ghost, ghostMode !== "off");
     if (!booted) { fctx.fillStyle = PAPER; fctx.fillRect(0, 0, film.width, film.height); }
-    const pr = pipCanvas.getBoundingClientRect();
+    const pr = pipCanvas.getBoundingClientRect(), sr = stage.getBoundingClientRect();
     pipCanvas.width = Math.round((pr.width || 176) * dpr); pipCanvas.height = Math.round((pr.height || 89) * dpr);
+    pipC = pr.width ? { x: pr.left - sr.left + pr.width / 2, y: pr.top - sr.top + pr.height / 2 } : { x: W - 100, y: H - 100 };
 
     const landscape = H < 480;
     wordTop = mobile ? 64 : landscape ? 56 : 76;
-    const capFrac = landscape ? 0.20 : mobile ? 0.12 : 0.295;
+    // On a phone the width is what sizes the word; the height cap only stops it crowding a short screen.
+    // (0.12 of the height left near-square windows of 600-767px with the word well short of the gutters.)
+    // A narrow window that is wider than tall (a split-screen tablet) is framed like a desktop.
+    const capFrac = landscape ? 0.20 : mobile && W <= H ? 0.18 : 0.295;
     // 0.9405 of the width (with the CSS bearing nudge) puts the ink of the M and the O (not their side bearings) on the 4vw gutter
     const share = mobile ? 0.94 : 0.9405;
     const fs = fitWord(word, share, capFrac * H);
@@ -418,7 +490,7 @@
 
     // The closing word takes the room the enquiry leaves it, up to the hero's own size,
     // so the ending reads as the name returning, not as a footer.
-    let endCap = (landscape ? 0.18 : mobile ? 0.12 : 0.2) * H;
+    let endCap = (landscape ? 0.18 : mobile ? (W <= H ? 0.18 : 0.22) : 0.2) * H;
     if (!mobile && !landscape) {
       const ps = getComputedStyle(privateView);
       const free = H - $(".private-grid").offsetHeight - parseFloat(ps.paddingTop) - parseFloat(ps.paddingBottom) - parseFloat(getComputedStyle(endWord).paddingTop);
@@ -431,7 +503,59 @@
     const top1 = H - 24 - heroCaption.offsetHeight - 24 - heroLine.offsetHeight;   // just above the caption
     stage.style.setProperty("--hero-line-top", Math.round(Math.min(Math.max(top0, lerp(top0, top1, 0.33)), H - 150)) + "px");
     stateKey = ""; pipKey = "";
+    layoutWindows();
     drawCut();
+  }
+
+  // A figure is a window only where it is large enough to see a picture in (64 px and up): phones held sideways keep
+  // plain paper figures. Each canvas spans its figure's text, not the whole mask, so the crop fills the glyphs.
+  function layoutWindows() {
+    const num = $(".ink-num", inkPage);
+    winOn = !!(num && inkWins.length) && parseFloat(getComputedStyle(num).fontSize) >= 64;
+    inkPage.classList.toggle("has-windows", winOn);
+    for (const w of inkWins) {
+      const mask = w.c.parentElement, n = $(".ink-num", mask);
+      let x0 = 0, cw = 0, ch = 0;
+      if (winOn) {
+        const r = document.createRange();
+        r.selectNodeContents(n);
+        const t = r.getBoundingClientRect(), m = mask.getBoundingClientRect(), pad = 0.05 * parseFloat(getComputedStyle(n).fontSize);
+        x0 = Math.max(0, t.left - m.left - pad);
+        cw = Math.min(mask.clientWidth, t.right - m.left + pad) - x0; ch = mask.clientHeight;
+        w.c.style.left = x0.toFixed(2) + "px"; w.c.style.width = cw.toFixed(2) + "px";
+      }
+      const bw = Math.round(cw * dpr), bh = Math.round(ch * dpr);
+      // resizing the backing store clears it, so the next drawWindows() must draw again whatever its frame
+      if (w.c.width !== bw || w.c.height !== bh) { w.c.width = bw; w.c.height = bh; w.key = ""; }
+    }
+  }
+
+  // Each window holds the photo frame under the page, lifted towards paper (WIN_ALPHA), cropped to its subject. It is
+  // redrawn only when the whole frame, its size or the image it drew (a stand-in, then the real frame) changes: the image
+  // by identity, as a plain Image (no createImageBitmap) carries no index.
+  function drawWindows(f) {
+    if (!winOn) return;
+    const fi = clamp(Math.round(f), 0, FRAME_COUNT - 1), img = nearest(PHOTOS.get, PHOTOS.n, fi);
+    if (!img) return;
+    // the rect is clamped inside the cropped frame, so no window can reach the watermark rows
+    const v = fi / (FRAME_COUNT - 1), iw = natW(img), ih = cropH(img);
+    inkWins.forEach((w, k) => {
+      const c = w.c, key = `${fi}|${c.width}x${c.height}`;
+      if ((key === w.key && img === w.img) || !c.width || !c.height) return;
+      w.key = key; w.img = img;
+      const ctx = w.ctx || (w.ctx = c.getContext("2d"));
+      const [cx, cy, s] = w.at.map(g => g(v));
+      let sw = s * iw, sh = (sw * c.height) / c.width;
+      if (sh > ih) { sw *= ih / sh; sh = ih; }
+      if (sw > iw) { sh *= iw / sw; sw = iw; }
+      const sx = clamp(cx * iw - sw / 2, 0, iw - sw), sy = clamp(cy * ih - sh / 2, 0, ih - sh);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = PAPER; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.globalAlpha = WIN_ALPHA[k];
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      ctx.globalAlpha = 1;
+    });
   }
 
   // Hero placement: the house stands under the word, Table Mountain across the foot of its letters.
@@ -466,11 +590,18 @@
   }
 
   /* ---------- painting helpers ---------- */
+  // ?debug only: the last film redraw (the frame it wanted, the frame it had) and a count of stand-ins
+  const drawLog = { last: null, standIns: 0, pip: null };
   function drawPair(ctx, set, fi, r, alpha, crop, blend = true) {
     const i = Math.floor(fi), t = fi - i;
     const a = nearest(set.get, set.n, i), b = blend ? nearest(set.get, set.n, Math.min(i + 1, set.n - 1)) : null;
     if (!a || alpha <= 0) return;
-    const sh = img => (crop ? Math.round(natH(img) * SRC_CROP) : natH(img));
+    if (debug && ctx === fctx && set === PHOTOS) {
+      drawLog.last = { want: i, got: a.__i };
+      if (a.__i !== i) drawLog.standIns++;
+    }
+    if (debug && ctx === pctx && set === LINES) drawLog.pip = { want: i, got: a.__i, unit: "line" };
+    const sh = img => (crop ? cropH(img) : natH(img));
     ctx.globalAlpha = alpha;
     ctx.drawImage(a, 0, 0, natW(a), sh(a), r.dx, r.dy, r.dw, r.dh);
     if (t > 0.002 && b && b !== a) {
@@ -631,12 +762,17 @@
 
   function drawFilm(force) {
     if (!booted && !force) return;
-    if (inkY === 0) { LINES.clear(); pipCache.clear(); return; }   // fully covered by the ink page
     const s = filmState();
+    // frames keep decoding near the playhead under the ink page too: its figures show them (reduced motion: one still)
     PHOTOS.ensure(s.f, WIN, reduceMotion ? STILL_SET : null);
-    // the drawings are decoded only while something shows them
-    if (hold.v > 0 || pip.classList.contains("is-on")) LINES.ensure(lineAt(s.f), LWIN, reduceMotion ? STILL_LINES : null);
+    if (inkVisible) drawWindows(reduceMotion ? STILLS[2] : s.f);
+    if (inkY === 0) { LINES.clear(); pipCache.clear(); DRAW && DRAW.trim(false); return; }   // fully covered by the ink page
+    const G = live(), pipOn = pip.classList.contains("is-on");
+    // the drawings are decoded only while something shows them, and not at all where they are drawn live
+    if ((hold.v > 0 || pipOn) && !liveDrawing()) LINES.ensure(lineAt(s.f), LWIN, reduceMotion ? STILL_LINES : null);
     else { LINES.clear(); pipCache.clear(); }
+    // the renderer keeps GPU memory only while it is drawing: the thumbnail's, or nothing at all
+    if (G && hold.v === 0) G.trim(pipOn && liveDrawing());
     const k = [s.f.toFixed(3), s.skyIn.toFixed(3), s.r.dx.toFixed(1), s.r.dy.toFixed(1), s.r.dw.toFixed(1),
                s.m.end.toFixed(1), s.alpha.toFixed(3), hold.v.toFixed(3), still.t.toFixed(3), still.from].join("|");
     if (!force && k === stateKey) return;
@@ -649,14 +785,16 @@
     // bilinear is indistinguishable when upscaling a photo and much cheaper than "high";
     // the drawing's thin strokes always get "high"
     fctx.imageSmoothingQuality = hold.v > 0 || (s.r.dw * dpr) / (isMobileAssets ? 960 : 1280) < 0.98 ? "high" : "low";
-    const a = s.skyIn * s.alpha;
+    // once the mist has risen past the top of the screen nothing under it shows, so nothing is drawn
+    // (a jump to the enquiry then needs no decoded frame, and leaves no stand-in behind)
+    const a = s.m.end <= 0 ? 0 : s.skyIn * s.alpha;
     if (reduceMotion && still.t < 1) {
       drawPair(fctx, PHOTOS, STILLS[still.from], s.r, a, true);
       drawPair(fctx, PHOTOS, STILLS[still.to], s.r, a * still.t, true);
     } else {
       drawPair(fctx, PHOTOS, s.f, s.r, a, true);
     }
-    if (hold.v > 0) drawPair(fctx, LINES, lineAt(s.f), s.r, hold.v * s.alpha, false);
+    if (hold.v > 0) G ? drawHeld(G, s) : drawPair(fctx, LINES, lineAt(s.f), s.r, hold.v * s.alpha, false);
     // once the sky is in, its top edge melts into the paper
     imageTopFeather(fctx, false, s.r, lerp(0.04, 0.2, s.skyIn));
     sideFeather(fctx, false, s.r);
@@ -665,27 +803,57 @@
     drawPip(s);
   }
 
+  // The held film with a renderer: the drawing at the canvas's own resolution, copied in 1:1, so the veils painted
+  // after it cover it exactly as they covered the raster. Drawn live it follows every photo frame (crossfaded like
+  // the film); the low tier re-thresholds the line frames. It spreads out of the PiP as hold.v rises.
+  function drawHeld(G, s) {
+    const set = liveDrawing() ? PHOTOS : LINES, fi = set === PHOTOS ? s.f : lineAt(s.f), i = Math.floor(fi), t = fi - i;
+    const a = nearest(set.get, set.n, i), b = t > 0.002 ? nearest(set.get, set.n, Math.min(i + 1, set.n - 1)) : null;
+    if (!a) return;
+    const kx = film.width / W, ky = film.height / H;
+    G.film({ a, b, t, w: film.width, h: film.height, rect: [s.r.dx * kx, s.r.dy * ky, s.r.dw * kx, s.r.dh * ky],
+      v: hold.v, alpha: s.alpha, from: [pipC.x * kx, pipC.y * ky], p: s.f / (FRAME_COUNT - 1), css: kx });
+    fctx.drawImage(G.canvas, 0, 0, W, H);
+  }
+
   // The PiP shows the other view: the drawing over the photograph, the photograph over the drawing.
   // It redraws only when the nearest frame changes: a thumbnail needs no crossfade.
   const pipCache = new Map();               // line index|size → levelled thumbnail
+  let pipStandIn = false;                   // the live thumbnail was drawn from a neighbouring frame
+  // Drawn live, a new thumbnail costs about 0.1-0.2 ms of main thread, so it follows the camera frame by frame, with
+  // no throttle: draw-gl.js scales the photo down on the GPU and takes it in a frame later (DRAW.onpip redraws then).
   function drawPip(s) {
     if (!pip.classList.contains("is-on")) return;
-    const showPhoto = hold.v > 0.5;
-    const fi = Math.round(showPhoto ? s.f : lineAt(s.f));
-    const k = (showPhoto ? "p" : "l") + fi + "|" + pipCanvas.width;
+    const showPhoto = hold.v > 0.5, drawn = !showPhoto && liveDrawing();
+    // drawn live, the thumbnail is the drawing of the photo frame itself (every frame, not every second one)
+    const fi = Math.round(showPhoto || drawn ? s.f : lineAt(s.f));
+    const k = (showPhoto ? "p" : drawn ? "d" : "l") + fi + "|" + pipCanvas.width;
     if (k === pipKey) return;
+    if (!pctx) pctx = pipCanvas.getContext("2d", { alpha: false, willReadFrequently: !liveDrawing() });
     pipKey = k;
+    pipStandIn = false;
     const w = pipCanvas.width, h = pipCanvas.height;
-    pctx.setTransform(1, 0, 0, 1, 0, 0);
-    pctx.fillStyle = PAPER; pctx.fillRect(0, 0, w, h);
     let dw = w, dh = w / ASPECT;
     if (dh < h) { dh = h; dw = h * ASPECT; }
     const r = { dx: (w - dw) / 2, dy: (h - dh) / 2, dw, dh };
+    // half resolution, wider strokes: no levels needed, and nothing is read back. Until the first photo has landed in
+    // the renderer the PiP keeps what it shows.
+    let got;
+    if (drawn) {
+      const a = nearest(PHOTOS.get, PHOTOS.n, fi);
+      got = a ? DRAW.pip({ a, w, h, rect: [r.dx, r.dy, r.dw, r.dh], p: fi / (FRAME_COUNT - 1), css: dpr }) : undefined;
+      if (debug) drawLog.pip = { want: fi, got, unit: "frame" };
+      pipStandIn = got !== fi;
+      if (got === undefined) return;
+    }
+    pctx.setTransform(1, 0, 0, 1, 0, 0);
+    pctx.fillStyle = PAPER; pctx.fillRect(0, 0, w, h);
     pctx.imageSmoothingEnabled = true; pctx.imageSmoothingQuality = "high";
     if (showPhoto) drawPair(pctx, PHOTOS, fi, r, 1, true, false);
+    else if (drawn) pctx.drawImage(DRAW.canvas, 0, DRAW.canvas.height - h, w, h, 0, 0, w, h);
     else {
       const ck = fi + "|" + w + "x" + h, hit = pipCache.get(ck);
-      if (hit) { pctx.putImageData(hit, 0, 0); return; }
+      if (hit) { pctx.putImageData(hit, 0, 0); if (debug) drawLog.pip = { want: fi, got: fi, unit: "line" }; return; }
       drawPair(pctx, LINES, fi, r, 1, false, false);
       // At thumbnail size the one-pixel strokes average out to pale grey. Levels put them back to ink,
       // anchored on the paper, so the thumbnail's paper is the frame's own.
@@ -784,7 +952,7 @@
     inkTl.fromTo([eyebrow, para], { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.7, ease: "power3.out", stagger: 0.06 }, 0);
     rows.forEach((row, i) => {
       inkTl.fromTo(rules[i], { scaleX: 0 }, { scaleX: 1, duration: 0.5, ease: "power2.out" }, 0.1 + i * 0.08)
-           .fromTo($$(".ink-num, .ink-label", row), { yPercent: 105 }, { yPercent: 0, duration: 0.8, ease: "expo.out" }, 0.2 + i * 0.08);
+           .fromTo($$(".ink-num, .ink-label, .ink-win", row), { yPercent: 105 }, { yPercent: 0, duration: 0.8, ease: "expo.out" }, 0.2 + i * 0.08);
     });
   })();
   let inkShown = false, inkVisible = false, inkT = "";
@@ -886,7 +1054,8 @@
     // the room returns to a drawing as the mist rises, then settles back under the enquiry,
     // light enough that its strokes never cross the small grey labels at full strength
     const o = ghostMode === "end" ? Math.min(0.3 * ramp(p, 0.88, 0.95), lerp(0.3, 0.12, clamp01(privP / 0.45))) : 0;
-    ghost.style.opacity = (reduceMotion && ghostMode === "end" ? 0.14 : Math.max(0, o)).toFixed(3);
+    // reduced motion: the strength the drawing has under the enquiry in full motion (it is inked solid, not grey)
+    ghost.style.opacity = (reduceMotion && ghostMode === "end" ? 0.12 : Math.max(0, o)).toFixed(3);
   }
 
   // The cut-out crossfades away as the sky arrives, so nothing pops when the film takes over.
@@ -911,7 +1080,9 @@
     holding = on;
     pip.classList.toggle("is-holding", on);
     pip.setAttribute("aria-pressed", String(on));
-    gsap.to(hold, { v: on ? 1 : 0, duration: reduceMotion ? 0 : 0.25, ease: "power2.out" });
+    // drawn live, the drawing spreads out of the PiP (and withdraws into it), so the band is given time to travel
+    const G = live();
+    gsap.to(hold, { v: on ? 1 : 0, duration: reduceMotion ? 0 : G ? 0.45 : 0.25, ease: G ? "power2.inOut" : "power2.out" });
   }
   function releaseHold() { if (holding) setHold(false); }
   if (coarse) {
@@ -964,6 +1135,16 @@
   }
 
   /* ---------- nav ---------- */
+  // A nav jump cuts instead of scrolling: a smooth scroll through 6,000px of film outruns the decoder and
+  // plays the flight back as a slideshow of stand-in frames. With View Transitions the old view dissolves
+  // into paper from the bottom, like the film's own closing mist (the CSS keys on html[data-vt]);
+  // elsewhere the page jumps and fades in. Reduced motion (no Lenis) keeps the instant jump.
+  let cutting = false;
+  function jumpTo(target) {
+    lenis.scrollTo(target, { immediate: true, force: true });
+    ScrollTrigger.update();      // the film, the word, the captions and the end word settle synchronously
+    drawFilm(true);
+  }
   $$("[data-goto]").forEach(a => a.addEventListener("click", ev => {
     ev.preventDefault();
     if (!booted || locked) {
@@ -971,15 +1152,30 @@
       if (a.dataset.goto !== "top") $(".skip").click();
       return;
     }
-    if (a.dataset.goto === "top") {
-      // the mark hides itself at the top, so focus lands on the name it stands for
-      word.focus({ preventScroll: true });      // the h1 is in the fixed stage: focusing it never scrolls
-      if (lenis) lenis.scrollTo(0, { duration: 2.4 }); else window.scrollTo(0, 0);
+    if (cutting) return;
+    const up = a.dataset.goto === "top";
+    // the mark hides itself at the top, so focus lands on the name it stands for
+    // (the h1 is in the fixed stage: focusing it never scrolls)
+    const focusIt = () => (up ? word : privateView).focus({ preventScroll: true });
+    if (!lenis) {
+      if (up) { focusIt(); window.scrollTo(0, 0); }
+      else { privateView.scrollIntoView({ behavior: "auto" }); focusIt(); }
       return;
     }
-    const done = () => privateView.focus({ preventScroll: true });
-    if (lenis) lenis.scrollTo(privateView, { duration: 2.4, onComplete: done });
-    else { privateView.scrollIntoView({ behavior: "auto" }); done(); }
+    if (up ? window.scrollY < 1 : Math.abs(privateView.getBoundingClientRect().top) < 1) { focusIt(); return; }
+    // already in the enquiry, below its top: no film lies between, so this is an ordinary scroll
+    if (!up && p >= 1) { lenis.scrollTo(privateView, { onComplete: focusIt }); return; }
+    const target = up ? 0 : privateView;
+    if (document.startViewTransition) {
+      cutting = true;
+      lenis.stop();              // a wheel or a swipe during the cut must not start a scroll of its own
+      document.documentElement.dataset.vt = up ? "up" : "down";
+      const end = () => { delete document.documentElement.dataset.vt; cutting = false; lenis.start(); focusIt(); };
+      document.startViewTransition(() => jumpTo(target)).finished.then(end, end);
+    } else {
+      jumpTo(target);
+      gsap.fromTo(up ? stage : privateView, { opacity: 0 }, { opacity: 1, duration: 0.3, ease: "power1.out", clearProps: "opacity", onComplete: focusIt });
+    }
   }));
   $(".skip").addEventListener("click", ev => {
     ev.preventDefault();
@@ -1052,7 +1248,41 @@
     });
   }
 
-  let filmST = null;
+  let filmST = null, scheduled = 0;
+  // The renderer is made in the first idle moment after frame 1 and its drawing are requested, so its context (which can
+  // take a few hundred ms to create on a cold GPU process) never holds them up. It compiles and times itself in the
+  // background, and is awaited only where its tier decides what to download; one that has not settled by then (4 s)
+  // is not used.
+  function startDraw() {
+    if (!canBitmap || /[?&]gl=0/.test(location.search) || !window.MagnificoDraw) return Promise.resolve(null);
+    const made = new Promise(res => (window.requestIdleCallback ? requestIdleCallback(res, { timeout: 300 }) : setTimeout(res, 50))).then(() => {
+      // ?debug&gl=lines: the low tier, whatever the GPU (the tests cover it)
+      const r = MagnificoDraw.create({ force: /[?&]gl=force/.test(location.search), srcW: SRC_W, srcH: SRC_CH, debug,
+        tier: debug && /[?&]gl=lines/.test(location.search) ? "lines" : null });
+      if (!r) return null;
+      r.setNoise(noise, FW, FH);
+      return r.ready;
+    });
+    return Promise.race([made, new Promise(res => setTimeout(res, 4000, null))]);
+  }
+  // A lost GL context (a phone reclaiming GPU memory) falls back to the 2D drawings: the ones that were never
+  // fetched are fetched now, and until they arrive a hold shows the photograph. A restored context takes over again.
+  function useDraw(r) {
+    DRAW = r;
+    if (!DRAW) return;
+    let fetched = !liveDrawing();
+    DRAW.onlost = () => {
+      stateKey = ""; pipKey = "";
+      if (fetched) return;
+      fetched = true;
+      const missing = [];
+      for (let k = 1; k < LINE_COUNT; k++) if (!lines[k]) missing.push(job("l", k));
+      runPool(missing, 2);
+    };
+    DRAW.onrestored = () => { stateKey = ""; pipKey = ""; };
+    // a thumbnail's photo has landed in the renderer (a frame after it was asked for): show it
+    DRAW.onpip = () => { pipKey = ""; if (booted && inkY !== 0) drawPip(filmState()); };
+  }
   async function boot() {
     // frame 1 and its drawing start loading at once; a missing frame 1 falls back to frame 2
     // One deadline covers the whole loading phase: past it the film starts with whatever has arrived.
@@ -1061,6 +1291,7 @@
       loadPhoto(0, "high").then(b => b || loadPhoto(1, "high")),
       loadImage(lineSrc(0)).then(i => i || loadImage(lineSrc(1))),
     ]);
+    const drawReady = startDraw();
     // the word is fitted with the real font, but a stalled font never holds the page
     const fontReady = document.fonts && document.fonts.load ? document.fonts.load('600 100px "Archivo"').catch(() => {}) : Promise.resolve();
     await Promise.race([fontReady, new Promise(r => setTimeout(r, 2500))]);
@@ -1080,7 +1311,18 @@
     });
     ghostLoader = inkify(l0);
     ghost.style.opacity = "0.6";
+    // the loader's drawing shows at once: it must not wait for the renderer below (up to 4 s on a slow device)
+    if (reduceMotion) loaderFrac = 1;
+    drawGhost();
+    // ?debug: the crop rect assumes the frames' size, so frame 1 is measured once, uncropped (an untagged copy,
+    // closed at once: it is only measured, never drawn or uploaded)
+    if (debug && p0 instanceof Blob) createImageBitmap(p0.slice()).then(b => {
+      if (b.width !== SRC_W || b.height !== Math.round((SRC_W * 720) / 1280)) console.error(`frame 1 is ${b.width}x${b.height}, not ${SRC_W}x${Math.round((SRC_W * 720) / 1280)}: the watermark crop is wrong`);
+      b.close();
+    }, () => {});
+    useDraw(await drawReady);
     const { gate, rest } = buildQueues();
+    scheduled = gate.length + rest.length + 2;   // what loadedCount reaches once everything has arrived
     const total = gate.length + 2;
     let done = 2;
     let loading = true;
@@ -1095,7 +1337,7 @@
     progress();
     let raf = 0;
     const keyReady = (async () => {
-      const src = p0 && canBitmap ? await decode(p0).catch(() => null) : p0;
+      const src = p0 && canBitmap ? await decodePhoto(p0).catch(() => null) : p0;
       key = src ? buildKey(src) : null;
       src && src.close && src.close();
     })();
@@ -1147,7 +1389,7 @@
       const x = lines[LINE_COUNT - 1];
       if (!x || ghostEnd || endBusy) return;
       endBusy = true;
-      const img = x instanceof Blob ? await decode(x).catch(() => null) : x;
+      const img = x instanceof Blob ? await decodeLine(x).catch(() => null) : x;
       if (!img) {                                // not an image: use the drawing before it
         lines[LINE_COUNT - 1] = lines[LINE_COUNT - 2] || null;
         endBusy = false; return;
@@ -1237,7 +1479,24 @@
       lenis, frameAt, videoCurve,
       get p() { return p; }, get frame() { return reduceMotion ? STILLS[still.to] : frameAt(p); },
       get booted() { return booted; }, get loaded() { return loadedCount; },
-      FRAME_COUNT, LINE_COUNT, airRect, filmRect, setHold, redraw: () => { stateKey = ""; drawFilm(true); },
+      // the last film redraw { want, got } (a new object per redraw), and how many redraws used a stand-in
+      get lastDraw() { return drawLog.last; }, get standIns() { return drawLog.standIns; }, get dir() { return PHOTOS.dir; },
+      // the PiP's last drawing { want, got } (got is undefined for the boot <img> of drawing 0)
+      get lastPip() { return drawLog.pip; },
+      // every image the loader will count (loaded reaches it once all have arrived)
+      get scheduled() { return scheduled; },
+      // the drawing: path "gl" (drawn live), "lines" (re-thresholded) or "2d"; ms (EXT_disjoint_timer_query_webgl2
+      // where it exists, cpu otherwise); setHoldV(v) sets the hold's progress without a tween and redraws
+      draw: {
+        get path() { return live() ? (DRAW.tier === "gl" ? "gl" : "lines") : "2d"; },
+        get tier() { return DRAW ? DRAW.tier : null; }, get renderer() { return DRAW ? DRAW.renderer : null; },
+        get bench() { return DRAW ? DRAW.bench : null; }, get ms() { return DRAW ? DRAW.ms : null; },
+        get computes() { return DRAW ? DRAW.computes : 0; }, get canvas() { return DRAW ? DRAW.canvas : null; },
+        setHoldV: v => { gsap.killTweensOf(hold); hold.v = v; stateKey = ""; pipKey = ""; drawFilm(true); },
+        get hold() { return hold.v; },   // the hold's progress: 1 once a press or a tap has fully spread
+      },
+      FRAME_COUNT, LINE_COUNT, airRect, filmRect, setHold,
+      redraw: () => { stateKey = ""; inkWins.forEach(w => { w.key = ""; }); drawFilm(true); },   // the film and the figures' windows
     };
   }
 })();

@@ -1,0 +1,105 @@
+<!doctype html>
+<!-- Driven by test/render-drawings.js: renders drawings with the site's own js/draw-gl.js. -->
+<meta charset="utf-8">
+<title>MAGNIFICO drawings</title>
+<link rel="icon" href="data:,">
+<script src="../js/draw-gl.js"></script>
+<script>
+  const PAPER = 'rgb(247,246,242)';
+  const ASPECT = 1280 / 648;
+  // a copy of app.js's FOCUS_X (the phone's moving focal point), for the phone crops
+  const FOCUS_X = [[0, 0.58], [0.27, 0.55], [0.50, 0.48], [0.62, 0.34], [0.72, 0.36], [0.82, 0.55], [1, 0.64]];
+  const focusAt = (x) => { for (let i = 1; i < FOCUS_X.length; i++) if (x <= FOCUS_X[i][0]) {
+    const [x0, y0] = FOCUS_X[i - 1], [x1, y1] = FOCUS_X[i]; return y0 + ((y1 - y0) * (x - x0)) / (x1 - x0); } return FOCUS_X.at(-1)[1]; };
+  const pad = (n) => String(n).padStart(4, '0');
+  const q = new URLSearchParams(location.search);
+  // look-dev: any parameter can be overridden from the query (?s1=0.6&g0=0.02)
+  for (const k of Object.keys(MagnificoDraw.P)) if (q.has(k)) MagnificoDraw.P[k] = +q.get(k);
+  if (q.has('g0') || q.has('g1')) MagnificoDraw.P.keys = null;   // a gate given outright holds for every frame
+  const R = MagnificoDraw.create({ force: true });
+
+  const blob = async (url) => { const r = await fetch(url); if (!r.ok) throw new Error(url + ' ' + r.status); return r.blob(); };
+  // a photo frame decoded exactly as the site decodes it: the top 90% only
+  const photo = async (dir, i) => { const b = await blob(`../${dir}/frame_${pad(i + 1)}.webp`); const w = dir === 'frames' ? 1280 : 960;
+    return createImageBitmap(b, 0, 0, w, Math.round(w * 0.50625)); };
+  const lineImg = async (url) => createImageBitmap(await blob(url));
+  const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d');
+    x.fillStyle = PAPER; x.fillRect(0, 0, w, h); return [c, x]; };
+  const png = (c) => c.toDataURL('image/png');
+
+  // the live drawing of one frame into a w × h canvas, the picture at rect (device px); p is the camera's progress,
+  // css the device px per CSS px
+  function live(img, w, h, rect, p, css) {
+    const [c, x] = canvas(w, h);
+    R.film({ a: img, b: null, t: 0, w, h, rect, v: 1, alpha: 1, from: [0, 0], p, css });
+    x.drawImage(R.canvas, 0, 0);
+    R.trim(false);   // nothing cached between calls, so a parameter change always shows
+    return c;
+  }
+  // today's raster: a line frame scaled by canvas 2D, exactly as drawPair draws it during a hold
+  function raster(img, w, h, rect) {
+    const [c, x] = canvas(w, h);
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.drawImage(img, 0, 0, img.width, img.height, rect[0], rect[1], rect[2], rect[3]);
+    return c;
+  }
+
+  // One line frame for frames-line/: desktop frame i drawn at w × h, its lines a pixel and a half wide (css 1.2: 1.2 ×
+  // P.weight; the floor the live drawing keeps on a 1x screen). One pixel lines fell between two pixels at half ink and
+  // were scaled up 1.4-2.3x by the 2D fallback into pale grey (0.6% of a phone view below mid-grey, the live drawing
+  // 1.6%); at 1.5 px they keep a dark core.
+  window.lineFrame = async (i, w, h) => png(live(await photo('frames', i), w, h, [0, 0, w, h], i / 120, 1.2));
+
+  // The views the site shows: desktop 1440 × 900 at 2x (full-bleed cover), and a 390 × 844 phone at its 1.5x cap
+  // (the top 88%, focal point from FOCUS_X). Each returns the picture's rect in device px.
+  const VIEW = {
+    desktop: { w: 2880, h: 1800, css: 2, rect: () => { const dh = 1800, dw = dh * ASPECT; return [(2880 - dw) / 2, 0, dw, dh]; } },
+    phone: { w: 585, h: 1266, css: 1.5, rect: (v) => { const dh = 0.88 * 1266, dw = dh * ASPECT;
+      return [Math.min(0, Math.max(585 - dw, 585 / 2 - focusAt(v) * dw)), 0, dw, dh]; } },
+  };
+  const crop = (src, x0, y0, w, h) => { const [c, x] = canvas(w, h); x.drawImage(src, x0, y0, w, h, 0, 0, w, h); return c; };
+
+  // The contact sheet: for each frame (desktop index), today's raster against the live drawing, as each device
+  // shows it, cropped at 1:1 device pixels. old maps each frame to its drawing (a data URL). Returns the sheet and every tile.
+  window.sheet = async (frames, old) => {
+    const T = { desktop: [600, 380, 0.4, 0.62], phone: [420, 380, 0.5, 0.5] };   // tile w, h and centre (share of the view)
+    const tiles = [], cols = [['desktop', 'old'], ['desktop', 'new'], ['phone', 'old'], ['phone', 'new']];
+    const LABEL = 22, GAP = 6;
+    const W = cols.reduce((s, [d]) => s + T[d][0] + GAP, GAP), H = GAP + frames.length * (T.desktop[1] + LABEL + GAP);
+    const [sh, sx] = canvas(W, H);
+    sx.fillStyle = '#1b2429'; sx.fillRect(0, 0, W, H);
+    let y = GAP;
+    for (const f of frames) {
+      const v = f / 120, line = await lineImg(old[f]);
+      let x = GAP;
+      for (const [dev, which] of cols) {
+        const V = VIEW[dev], r = V.rect(v), [tw, th, cx, cy] = T[dev];
+        const img = which === 'old' ? line : await photo(dev === 'phone' ? 'frames-mobile' : 'frames', dev === 'phone' ? Math.round((f / 120) * 89) : f);
+        const full = which === 'old' ? raster(img, V.w, V.h, r) : live(img, V.w, V.h, r, v, V.css);
+        const t = crop(full, Math.round(cx * V.w - tw / 2), Math.round(cy * V.h - th / 2), tw, th);
+        sx.drawImage(t, x, y + LABEL);
+        sx.fillStyle = '#f7f6f2'; sx.font = '14px sans-serif';
+        sx.fillText(`frame ${f + 1} · ${dev} · ${which === 'old' ? "today's raster" : 'live XDoG'}`, x + 2, y + 16);
+        tiles.push({ name: `f${pad(f + 1)}-${dev}-${which}`, png: png(t) });
+        x += tw + GAP;
+        if (which === 'new') img.close();
+      }
+      // and the whole desktop view at 1x, for the composition (a tile only)
+      { const img = await photo('frames', f), r = [(1440 - 900 * ASPECT) / 2, 0, 900 * ASPECT, 900];
+        tiles.push({ name: `f${pad(f + 1)}-desktop1x-new`, png: png(live(img, 1440, 900, r, v, 1)) }); img.close(); }
+      line.close();
+      y += T.desktop[1] + LABEL + GAP;
+    }
+    return { sheet: png(sh), tiles };
+  };
+
+  // One strip frame: desktop frame i through the phone's crop (584 px wide: even, for the video encoder).
+  window.stripFrame = async (i, dir = 'frames', n = 121) => {
+    const img = await photo(dir, i), V = VIEW.phone, r = V.rect(i / (n - 1)), h = Math.round(0.88 * V.h) & ~1;
+    const c = crop(live(img, V.w, V.h, r, i / (n - 1), V.css), 0, 0, 584, h);
+    img.close();
+    return png(c);
+  };
+  // the renderer compiles in the background: ready once it can draw
+  (R ? R.ready : Promise.resolve(null)).then((x) => { window.ready = !!x; });
+</script>

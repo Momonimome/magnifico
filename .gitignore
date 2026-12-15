@@ -2,6 +2,7 @@ node_modules/
 _site/
 test-results/
 .cache/
+drawings-review/
 
 # Local Claude Code skills and the 8.6 MB source video (frames/ is what ships)
 .claude/

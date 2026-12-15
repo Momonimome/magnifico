@@ -11,13 +11,18 @@ Fiction
 Video frames, frames/*.webp and frames-mobile/*.webp
   Extracted with FFmpeg from an AI-generated drone video made with Kling AI.
   The source frames carry the Kling AI watermark in their lower-right corner.
-  The site never shows it: every photo frame is drawn from its top 90% only
-  (the crop is applied at draw time), and the page footer discloses that the
-  imagery is computer-generated. The frames are left untouched on disk.
+  The site never shows it: every photo frame is decoded from its top 90% only
+  (the crop is applied when the frame is decoded, so the watermark rows never
+  reach memory, the GPU or the live drawing), and the page footer discloses
+  that the imagery is computer-generated. The frames are left untouched on
+  disk.
 
 Line-drawing frames, frames-line/*.webp
-  Derived from the video frames above with FFmpeg (crop to the top 90%,
-  edge detection, ink on paper). They contain no watermark pixels.
+  Derived from the video frames above by test/render-drawings.js, which runs
+  the site's own drawing shader (js/draw-gl.js, an XDoG line drawing) in
+  headless Chrome on the top 90% of each frame and encodes the result with
+  FFmpeg. They contain no watermark pixels. Where WebGL2 is available the site
+  draws the same drawing live, in the browser, from the cropped photo frames.
 
   The video frames, the line-drawing frames, and the screenshots and previews
   in docs/ that show them are not covered by the MIT License; their use is

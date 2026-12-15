@@ -294,7 +294,20 @@ body.is-ready .stage .word .l,
   height: 1px; background: rgba(247, 246, 242, .25);
   transform-origin: 0 50%;
 }
-.ink-mask { display: block; overflow: hidden; }
+.ink-mask { display: block; overflow: hidden; position: relative; }
+/* The figures are windows onto the flight: a lifted crop of the photo, blended with darken over the paper text,
+   shows inside the glyphs and leaves the ink around them exact (the script keeps the lift above the ink).
+   The blend's backdrop is the page's own ink: nothing between it and the canvas may isolate (no opacity,
+   isolation or will-change on .ink-row or .ink-mask). The script sets the left edge and width to the figure's. */
+.ink-page .ink-win {   /* .ink-page: it must outrank .stage canvas */
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  mix-blend-mode: darken; pointer-events: none;
+  display: none;
+}
+.ink-page.has-windows .ink-win { display: block; }
+@media (forced-colors: active) {
+  .ink-page.has-windows .ink-win { display: none; }   /* forced colours repaint the text: plain figures */
+}
 .ink-num {
   display: block;
   font-stretch: var(--cond);
@@ -413,7 +426,7 @@ main { position: relative; }
 /* ==========================================================================
    Phones
    ========================================================================== */
-@media (max-width: 767px) {
+@media (max-width: 767.98px) {
   :root { --nav-h: 52px; --gutter: 16px; }
   .nav-links { gap: 20px; }
   .nav-links a { padding: 14px 0; min-height: 44px; }
@@ -461,11 +474,17 @@ main { position: relative; }
 }
 
 /* portrait phones: the flight fills the top 88%, the PiP sits inside it */
-@media (max-width: 767px) and (orientation: portrait) {
+/* narrow but wider than tall, and not a phone on its side (a split-screen tablet): the picture is framed
+   like a desktop, so the hero line sits on the mist at the bottom right, as it does there */
+@media (max-width: 767.98px) and (orientation: landscape) and (min-height: 480.02px) {
+  .hero-line { left: auto; right: var(--gutter); top: auto; bottom: 24px; text-align: right; max-width: 28ch; }
+}
+
+@media (max-width: 767.98px) and (orientation: portrait) {
   .pip { bottom: calc(14% + 12px); }
 }
 
-@media (max-width: 767px) and (max-height: 700px) {
+@media (max-width: 767.98px) and (max-height: 700px) {
   .ink-inner { padding-top: 68px; }
   .ink-para { font-size: 16px; }
   .ink-num { font-size: clamp(3rem, min(24vw, 11vh), 6rem); }
@@ -520,7 +539,48 @@ main { position: relative; }
 .no-js .private, .no-film .private { margin-top: 0; }
 .no-js .nav, .no-film .nav { position: absolute; }   /* no paper backing without the film: it scrolls away with the name */
 
+/* ==========================================================================
+   Nav jumps: one cut through the mist (View Transitions; the script sets html[data-vt])
+   Down to the enquiry, the old view dissolves into paper from the bottom, with the same soft
+   0.3-long edge as the film's closing mist, and the enquiry fades in. Up to the top, the old
+   view fades to paper and the hero is revealed from the top down. The nav stays still.
+   ========================================================================== */
+@property --vt-m { syntax: "<percentage>"; inherits: false; initial-value: 0%; }
+@keyframes vt-mist { from { --vt-m: 0%; } to { --vt-m: 130%; } }
+@keyframes vt-in { from { opacity: 0; } }
+@keyframes vt-out { to { opacity: 0; } }
+
+.nav { view-transition-name: nav; }
+/* the closing name fades in on its own, last, instead of standing in the dissolve at full strength */
+html[data-vt="down"] .word-end { view-transition-name: end-word; }
+
+::view-transition { background: var(--paper); }
+html[data-vt]::view-transition-old(root),
+html[data-vt]::view-transition-new(root) { mix-blend-mode: normal; }   /* not a crossfade of like images */
+
+html[data-vt="down"]::view-transition-old(root) {
+  animation: vt-mist .65s cubic-bezier(.65, 0, .35, 1) both;
+  -webkit-mask-image: linear-gradient(to top, transparent calc(var(--vt-m) - 30%), #000 var(--vt-m));
+  mask-image: linear-gradient(to top, transparent calc(var(--vt-m) - 30%), #000 var(--vt-m));
+}
+html[data-vt="down"]::view-transition-new(root) { animation: vt-in .45s ease .55s both; }
+/* the end word is below the screen before the jump: it has no old image to move from */
+html[data-vt="down"]::view-transition-group(end-word) { animation: none; }
+html[data-vt="down"]::view-transition-old(end-word) { display: none; }
+html[data-vt="down"]::view-transition-new(end-word) { animation: vt-in .4s ease .8s both; }
+
+html[data-vt="up"]::view-transition-old(root) { animation: vt-out .35s ease both; }
+html[data-vt="up"]::view-transition-new(root) {
+  animation: vt-mist .7s cubic-bezier(.65, 0, .35, 1) .3s both;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(var(--vt-m) - 30%), transparent var(--vt-m));
+  mask-image: linear-gradient(to bottom, #000 calc(var(--vt-m) - 30%), transparent var(--vt-m));
+}
+
 @media (prefers-reduced-motion: reduce) {
+  /* the script never starts a transition here (there is no Lenis); this is a guard */
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) { animation: none !important; }
   .nav { transition: color .3s; }
   .film { height: 500vh; height: 500svh; }
   .scroll-cue i { animation: none; background: var(--ink); }

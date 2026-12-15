@@ -1,19 +1,27 @@
 // End-to-end test of MAGNIFICO in headless Chrome. Node 22+, no dependencies.
-//   node test/scroll.test.js                       all five profiles
-//   node test/scroll.test.js desktop small-phone   only those (desktop, phone, small-phone, reduced, no-film)
+//   node test/scroll.test.js                       all six profiles
+//   node test/scroll.test.js desktop small-phone   only those (desktop, phone, small-phone, reduced, fallbacks, no-film)
 //   TEST_CSS='.x { ... }' node test/scroll.test.js  append a stylesheet first, to try a CSS fix
 //
 // Every check prints one PASS/FAIL line; the exit code is 1 if any check fails.
-// The page is loaded with ?debug, which exposes window.__magnifico.
+// The page is loaded with ?debug (or the profile's query), which exposes window.__magnifico.
 import { launch, sleep } from './cdp.js';
 import { serve } from './server.js';
 
+// query: the page URL's query string (default ?debug). noViewTransitions: document.startViewTransition is
+// deleted before any page script runs, so the fallbacks a browser without it would take are covered.
 const PROFILES = {
   desktop: { width: 1440, height: 900, dpr: 1 },
   phone: { width: 390, height: 844, dpr: 2, mobile: true },
   'small-phone': { width: 375, height: 667, dpr: 2, mobile: true },
   reduced: { width: 1440, height: 900, dpr: 1, reducedMotion: true },
+  // the phone with every optional path switched off: no View Transitions (the nav jumps fade), and ?gl=0
+  fallbacks: { width: 390, height: 844, dpr: 2, mobile: true, query: '?debug&gl=0', noViewTransitions: true },
+  // the low tier a slow GPU or a software renderer gets (forced by ?debug&gl=lines): the drawings re-thresholded by the GPU
+  lines: { width: 390, height: 844, dpr: 2, mobile: true, query: '?debug&gl=lines' },
 };
+// The stale-frame flick depends on decode speed, so it runs only where the flight is scrubbed, on the main profiles.
+const FLICK = ['desktop', 'phone', 'small-phone'];
 
 const H1_NAME = 'MAGNIFICO, a clifftop house above Bantry Bay, Cape Town';
 const PAPER = [247, 246, 242];
@@ -28,47 +36,100 @@ const BEATS = [
 // and 0.47-0.59 with reduced motion) #film is not redrawn, so its invisible pixels depend on the
 // direction; such positions are detected and left out of the comparison.
 const HASH_AT = [0, 0.04, 0.1, 0.16, 0.25, 0.35, 0.45, 0.48, 0.58, 0.66, 0.78, 0.84, 0.9, 0.95, 1];
-// Text whose contrast is measured against the pixels actually behind it.
+// Text whose contrast is measured against the pixels actually behind it. The ink page's figures only where they are plain
+// paper: where they are windows onto the film (a canvas blended over them) the paper is not what shows, and
+// windowsCheck() reads them instead.
 const TEXT = [
   '.hero-caption .cl-i', '.hero-line', '.scroll-cue span',
   '.captions .beat .cl-i', '.scale-label', '.scale-value',
   '.nav-mark', '.nav-links a', '.pip-chip',
-  '.ink-eyebrow', '.ink-para', '.ink-num', '.ink-label',
+  '.ink-eyebrow', '.ink-para', '.ink-page:not(.has-windows) .ink-num', '.ink-label',
   '.private-label', '.private-title', '.sign-text', '.spec dt', '.spec dd', '.agent > *', '.fine',
 ].join(', ');
 
-// A fifth, short run checks the fail-safe: with GSAP blocked the page must fall back to a plain, scrollable enquiry.
+// A last, short run checks the fail-safe: with GSAP blocked the page must fall back to a plain, scrollable enquiry.
 const NO_FILM = 'no-film';
 const selected = process.argv.slice(2).filter((a) => a in PROFILES || a === NO_FILM);
 const { port, close: stopServer } = await serve(0);
 let failed = 0, passed = 0;
 const summary = [];
 
-// Installed before any page script runs: records every drawImage of a photo frame.
-// A photo frame is recognised by its URL (an <img>, or an ImageBitmap the page tags with __src) and, so that an
-// untagged bitmap cannot slip through, by its size: 1280 x 720 or 960 x 540. Nothing else on the page has those
-// sizes (the line frames are 960 x 486, the sky key 1280 x 648).
+// Installed before any page script runs: the watermark guard. A photo frame is recognised by its URL (an <img>, a Blob or
+// an ImageBitmap the page tags with __src) and, so that an untagged copy cannot slip through, by its size: 1280 x 720 or
+// 960 x 540 for any source, and 1280 x 648 or 960 x 486 for an ImageBitmap that is not a drawing (the cropped decode).
+// Nothing else on the page has those sizes (the drawings are 960 x 486 and 1280 x 648 but tagged frames-line, the sky
+// key is a canvas).
+//   createImageBitmap: a photo Blob must be decoded with the five-argument form, from row 0, 648 or 486 rows tall.
+//   drawImage (on a canvas or an OffscreenCanvas, where the live thumbnail scales its photo down): an ImageBitmap photo
+//   must itself be 648 or 486 rows tall; an <img> photo is drawn from its top 90%.
+//   WebGL2 texImage2D/texSubImage2D: a photo must be a tagged ImageBitmap 648 or 486 rows tall, and no untagged
+//   1280 x 720 or 960 x 540 image may be uploaded at all.
+// It also keeps, per canvas, the photo frame indices drawn into it (frames.film is the film's log; -1 for a frame
+// recognised only by size), counts document.startViewTransition calls, decodes and GL uploads.
 const INSTRUMENT = `(() => {
-  const log = window.__draws = { photo: 0, untagged: 0, bad: [], canvases: {} };
-  const orig = CanvasRenderingContext2D.prototype.drawImage;
-  const PHOTO_SIZES = ['1280x720', '960x540'];
-  CanvasRenderingContext2D.prototype.drawImage = function (src, ...a) {
+  const log = window.__draws = { photo: 0, untagged: 0, bad: [], canvases: {}, frames: {}, viewTransitions: 0, decodes: 0, glUploads: 0, glPhotos: 0 };
+  const photoUrl = (u) => /frames(-mobile)?\\/frame_(\\d+)\\.webp/.exec(u || '');
+  const bad = (s) => { if (log.bad.length < 20) log.bad.push(s); };
+  const name = (u) => String(u).split('/').slice(-2).join('/');
+  const isBitmap = (x) => typeof ImageBitmap !== 'undefined' && x instanceof ImageBitmap;
+  const urlOf = (x) => (x instanceof HTMLImageElement ? x.src : (isBitmap(x) && x.__src) || '');
+  const CROPPED = [648, 486];
+  const cib = window.createImageBitmap;
+  if (cib) window.createImageBitmap = function (src, ...a) {
     try {
-      const url = src instanceof HTMLImageElement ? src.src : (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap && src.__src) || '';
-      const nw = src.naturalWidth || src.width, nh = src.naturalHeight || src.height;
-      const byUrl = /frames(-mobile)?\\/frame_\\d+\\.webp/.test(url);
-      const bySize = !(src instanceof HTMLCanvasElement) && PHOTO_SIZES.includes(nw + 'x' + nh);
-      if (byUrl || bySize) {
+      if (src instanceof Blob && photoUrl(src.__src)) {
+        log.decodes++;
+        if (!(a.length >= 4 && a[1] === 0 && CROPPED.includes(a[3]))) bad('decode: ' + name(src.__src) + (a.length >= 4 ? ' rows ' + a[1] + '-' + (a[1] + a[3]) : ' uncropped'));
+      }
+    } catch (e) { /* never break the page */ }
+    return cib.call(this, src, ...a);
+  };
+  for (const C of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D]) if (C) {
+  const orig = C.prototype.drawImage;
+  C.prototype.drawImage = function (src, ...a) {
+    try {
+      const url = urlOf(src), bitmap = isBitmap(src);
+      const nw = src.naturalWidth || src.width, nh = src.naturalHeight || src.height, size = nw + 'x' + nh;
+      const m = photoUrl(url);
+      const bySize = !(src instanceof HTMLCanvasElement) && (['1280x720', '960x540'].includes(size)
+        || (bitmap && !/frames-line/.test(url) && ['1280x648', '960x486'].includes(size)));
+      if (m || bySize) {
         const id = (this.canvas && this.canvas.id) || 'offscreen';
         log.photo++; log.canvases[id] = (log.canvases[id] || 0) + 1;
-        if (!byUrl) log.untagged++;
-        const bottom = a.length === 8 ? a[1] + a[3] : nh;   // sy + sh; the 3- and 5-argument forms use the whole image
-        if (bottom > 0.9 * nh + 0.5 && log.bad.length < 20) log.bad.push(id + ': ' + url.split('/').slice(-2).join('/') + ' rows 0-' + Math.round(bottom) + ' of ' + nh + ' (' + (a.length + 1) + ' args)');
+        const fl = log.frames[id] || (log.frames[id] = []);
+        if (fl.length < 20000) fl.push(m ? +m[2] - 1 : -1);
+        if (!m) log.untagged++;
+        if (bitmap) { if (!CROPPED.includes(nh)) bad(id + ': bitmap ' + name(url) + ' is ' + size); }
+        else {
+          const bottom = a.length === 8 ? a[1] + a[3] : nh;   // sy + sh; the 3- and 5-argument forms use the whole image
+          if (bottom > 0.9 * nh + 0.5) bad(id + ': ' + name(url) + ' rows 0-' + Math.round(bottom) + ' of ' + nh + ' (' + (a.length + 1) + ' args)');
+        }
       }
     } catch (e) { /* never break the page */ }
     return orig.call(this, src, ...a);
   };
+  }
+  const GL = window.WebGL2RenderingContext;
+  if (GL) for (const fn of ['texImage2D', 'texSubImage2D']) {
+    const o = GL.prototype[fn];
+    GL.prototype[fn] = function (...a) {
+      try {
+        const src = a.find((x) => x && typeof x === 'object' && !ArrayBuffer.isView(x) && 'width' in x);
+        if (src) {
+          log.glUploads++;
+          const url = urlOf(src), nh = src.naturalHeight || src.height, size = (src.naturalWidth || src.width) + 'x' + nh;
+          if (photoUrl(url)) { log.glPhotos++; if (!isBitmap(src) || !CROPPED.includes(nh)) bad('GL ' + fn + ': ' + name(url) + ' ' + size); }
+          else if (['1280x720', '960x540'].includes(size)) bad('GL ' + fn + ': an untagged ' + size + ' image');
+        }
+      } catch (e) { /* never break the page */ }
+      return o.apply(this, a);
+    };
+  }
+  const svt = Document.prototype.startViewTransition;
+  if (svt) Document.prototype.startViewTransition = function (...a) { log.viewTransitions++; return svt.apply(this, a); };
 })()`;
+// The fallbacks profile: a browser without View Transitions. Installed before INSTRUMENT.
+const NO_VIEW_TRANSITIONS = `delete Document.prototype.startViewTransition;`;
 
 // Helpers that live in the page.
 const PAGE_HELPERS = `(() => {
@@ -101,6 +162,17 @@ const PAGE_HELPERS = `(() => {
   window.__paperShare = (x0, y0, x1, y1) => { const k = film.width / innerWidth;
     const d = fx.getImageData(Math.round(x0 * k), Math.round(y0 * k), Math.round((x1 - x0) * k), Math.round((y1 - y0) * k)).data; let n = 0;
     for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 247) + Math.abs(d[i + 1] - 246) + Math.abs(d[i + 2] - 242) < 30) n++; return n / (d.length / 4); };
+  // Stroke edges in a viewport-relative rect of #film, scanning rows: of the paper-to-ink transitions (luminance above
+  // 225 to below 110, either way, within 6 device px), the share that completes within 2 px; and the ink coverage
+  // (pixels below 128).
+  window.__crisp = (x0, y0, x1, y1) => { const k = film.width / innerWidth, w = Math.round((x1 - x0) * k), h = Math.round((y1 - y0) * k);
+    const d = fx.getImageData(Math.round(x0 * k), Math.round(y0 * k), w, h).data; let all = 0, sharp = 0, ink = 0;
+    for (let y = 0; y < h; y++) { let paper = -99, dark = -99;
+      for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        if (l < 128) ink++;
+        if (l > 225) { if (x - dark <= 6) { all++; if (x - dark <= 2) sharp++; } paper = x; dark = -99; }
+        else if (l < 110) { if (x - paper <= 6) { all++; if (x - paper <= 2) sharp++; } dark = x; paper = -99; } } }
+    return { share: all ? sharp / all : 0, n: all, ink: ink / (w * h) }; };
   window.__meanRGB = (x0, y0, x1, y1) => { const k = film.width / innerWidth;
     const d = fx.getImageData(Math.round(x0 * k), Math.round(y0 * k), Math.round((x1 - x0) * k), Math.round((y1 - y0) * k)).data; const s = [0, 0, 0];
     for (let i = 0; i < d.length; i += 4) { s[0] += d[i]; s[1] += d[i + 1]; s[2] += d[i + 2]; } const n = d.length / 4; return s.map((v) => v / n); };
@@ -166,6 +238,50 @@ async function contrast(b, label) {
   })()`).then((rs) => rs.map((r) => ({ ...r, at: label })));
 }
 
+// The ink page's figures as windows onto the film, from a real screenshot. For each figure: whether its window shows
+// (and its font size: under 64 px it must not), and, where it does, its glyph pixels (more than ΔE 12 from the ink, and
+// 2 device px inside the glyph, so the anti-aliased rim, a mix of ink and picture, is left out): the darkest 5% must be
+// at least 3:1 on the ink (large text), and at least 30% must be more than ΔE 8 from paper (a picture, not blank paper).
+async function windowsCheck(b) {
+  const ev = b.evaluate;
+  const figs = await ev(`[...document.querySelectorAll('.ink-page .ink-mask')].filter((m) => m.querySelector('.ink-num')).map((m) => {
+    const c = m.querySelector('.ink-win'), r = m.getBoundingClientRect();
+    return { name: m.querySelector('.ink-num').textContent.replace(/\\s+/g, ' '), fs: parseFloat(getComputedStyle(m.querySelector('.ink-num')).fontSize),
+      on: !!c && getComputedStyle(c).display !== 'none' && c.width > 0, x: r.left, y: r.top, w: r.width, h: r.height }; })`);
+  const shot = await b.screenshot();
+  const res = await ev(`(async () => {
+    const img = new Image(); img.src = 'data:image/png;base64,${shot}'; await img.decode();
+    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const x = c.getContext('2d'); x.drawImage(img, 0, 0); const k = c.width / innerWidth;
+    const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    const L = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    const lab = (r, g, b) => { const [R, G, B] = [lin(r), lin(g), lin(b)], f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+      const X = f((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047), Y = f(0.2126 * R + 0.7152 * G + 0.0722 * B), Z = f((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+      return [116 * Y - 16, 500 * (X - Y), 200 * (Y - Z)]; };
+    const dE = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    const INK = lab(27, 36, 41), PAPER = lab(247, 246, 242), LINK = L(27, 36, 41);
+    return ${JSON.stringify(figs)}.map((f) => {
+      if (!f.on) return { ...f };
+      const x0 = Math.max(0, Math.floor(f.x * k)), y0 = Math.max(0, Math.floor(f.y * k));
+      const w = Math.min(c.width - x0, Math.ceil(f.w * k)), h = Math.min(c.height - y0, Math.ceil(f.h * k));
+      if (w < 5 || h < 5) return { ...f, glyph: 0 };
+      const d = x.getImageData(x0, y0, w, h).data, g = new Uint8Array(w * h), cols = new Array(w * h);
+      for (let i = 0; i < w * h; i++) { cols[i] = lab(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); g[i] = dE(cols[i], INK) > 12 ? 1 : 0; }
+      const ls = []; let pictured = 0;
+      for (let yy = 2; yy < h - 2; yy++) for (let xx = 2; xx < w - 2; xx++) {
+        let inside = true;
+        for (let dy = -2; dy <= 2 && inside; dy++) for (let dx = -2; dx <= 2; dx++) if (!g[(yy + dy) * w + xx + dx]) { inside = false; break; }
+        if (!inside) continue;
+        const i = yy * w + xx; ls.push(L(d[i * 4], d[i * 4 + 1], d[i * 4 + 2])); if (dE(cols[i], PAPER) > 8) pictured++;
+      }
+      ls.sort((p, q) => p - q);
+      const worst = ls.length ? ls[Math.floor(ls.length * 0.05)] : 0;
+      return { ...f, glyph: ls.length, ratio: (worst + 0.05) / (LINK + 0.05), pictured: ls.length ? pictured / ls.length : 0 };
+    });
+  })()`);
+  return res;
+}
+
 // CIE76 colour difference between two sRGB colours.
 function deltaE(a, b) {
   const lab = ([r, g, bl]) => {
@@ -183,7 +299,9 @@ for (const name of (selected.length ? selected : Object.keys(PROFILES)).filter((
   const cfg = PROFILES[name];
   const results = [];
   const check = (label, ok, detail = '') => { results.push({ label, ok: !!ok, detail }); ok ? passed++ : failed++; };
-  console.log(`\n${name} (${cfg.width}x${cfg.height}${cfg.dpr > 1 ? ` @${cfg.dpr}x` : ''}${cfg.mobile ? ', mobile' : ''}${cfg.reducedMotion ? ', reduced motion' : ''})`);
+  // MAGNIFICO_GL=swiftshader (a machine without a GPU): Chrome renders WebGL in software, and the page is told to draw live anyway
+  const query = (cfg.query || '?debug') + (process.env.MAGNIFICO_GL === 'swiftshader' && !/gl=0/.test(cfg.query || '') ? '&gl=force' : '');
+  console.log(`\n${name} (${cfg.width}x${cfg.height}${cfg.dpr > 1 ? ` @${cfg.dpr}x` : ''}${cfg.mobile ? ', mobile' : ''}${cfg.reducedMotion ? ', reduced motion' : ''}${cfg.noViewTransitions ? ', no View Transitions' : ''}${query !== '?debug' ? `, ${query}` : ''})`);
   const row = { name, cfg };
   summary.push(row);
 
@@ -193,20 +311,21 @@ for (const name of (selected.length ? selected : Object.keys(PROFILES)).filter((
   try {
     let navigations = 0;
     b.on((m) => { if (m.method === 'Page.frameNavigated' && !m.params.frame.parentId) navigations++; if (m.method === 'Inspector.targetCrashed') b.errors.push('renderer crashed'); });
+    if (cfg.noViewTransitions) await b.send('Page.addScriptToEvaluateOnNewDocument', { source: NO_VIEW_TRANSITIONS });
     await b.send('Page.addScriptToEvaluateOnNewDocument', { source: INSTRUMENT });
     // TEST_CSS="..." appends a stylesheet, to try a CSS fix without editing css/style.css
     if (process.env.TEST_CSS) await b.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => {
       const s = document.createElement('style'); s.textContent = ${JSON.stringify(process.env.TEST_CSS)}; document.head.appendChild(s); })` });
-    await b.send('Page.navigate', { url: `http://127.0.0.1:${port}/?debug` });
+    await b.send('Page.navigate', { url: `http://127.0.0.1:${port}/${query}` });
 
     // ---- boot: booted, loading class gone, every scheduled image loaded, intro finished
     const t0 = Date.now();
-    // every photo frame and line frame; with reduced motion only the five stills and their drawings
+    // every image the page scheduled (M.scheduled): the photo frames, and the drawings it does not draw live
     let st, expected = Infinity;
     for (;;) {
       st = await ev(`(() => { const M = window.__magnifico; return M ? { booted: M.booted, loaded: M.loaded, ready: !document.body.classList.contains('is-loading'),
-        n: M.FRAME_COUNT, lines: M.LINE_COUNT } : { booted: false }; })()`).catch(() => ({ booted: false }));
-      if (st.n) expected = cfg.reducedMotion ? 10 : st.n + st.lines;
+        n: M.FRAME_COUNT, scheduled: M.scheduled } : { booted: false }; })()`).catch(() => ({ booted: false }));
+      if (st.scheduled) expected = st.scheduled;
       if ((st.booted && st.ready && st.loaded >= expected) || Date.now() - t0 > 90_000) break;
       await sleep(150);
     }
@@ -216,6 +335,18 @@ for (const name of (selected.length ? selected : Object.keys(PROFILES)).filter((
     await sleep(2600);   // the word condenses, the hero text arrives
     check('boots with no console errors', b.errors.length === 0, b.errors.slice(0, 4).join('; '));
     await ev(PAGE_HELPERS);
+
+    // ---- the drawing: drawn live where WebGL2 is (on this machine headless Chrome has it, through ANGLE), and
+    // then only the loader's and the ending's drawings are downloaded; 2D with ?gl=0
+    const wantPath = /[?&]gl=0/.test(query) ? '2d' : /[?&]gl=lines/.test(query) ? 'lines' : 'gl';
+    const dr = await ev(`(() => { const D = window.__magnifico.draw; return { path: D.path, tier: D.tier, bench: D.bench, renderer: D.renderer,
+      lines: [...new Set(performance.getEntriesByType('resource').map((e) => (/frames-line\\/(line_\\d+)/.exec(e.name) || [])[1]).filter(Boolean))].sort() }; })()`);
+    row.path = dr.path;
+    check(`the drawing is ${{ gl: 'drawn live (WebGL2)', lines: 'the low tier (the drawings re-thresholded by WebGL2)', '2d': 'the 2D fallback' }[wantPath]}`, dr.path === wantPath,
+      `path ${dr.path}${dr.tier ? `, tier ${dr.tier}, three passes at 1440 x 900 in ${dr.bench} ms on ${dr.renderer}` : ''}`);
+    check(wantPath === 'gl' ? 'drawn live, only the loader\'s and the ending\'s drawings are downloaded' : wantPath === 'lines' ? 'the low tier downloads its drawings' : 'the 2D drawing downloads its drawings',
+      wantPath === 'gl' ? dr.lines.join() === 'line_0001,line_0121' : dr.lines.length === (cfg.reducedMotion ? 5 : 61),
+      `${dr.lines.length} of frames-line/: ${dr.lines.length > 4 ? dr.lines.slice(0, 2).join(', ') + ' … ' + dr.lines.at(-1) : dr.lines.join(', ')}`);
 
     // ---- the name
     const axOf = async (selector) => {
@@ -268,7 +399,104 @@ for (const name of (selected.length ? selected : Object.keys(PROFILES)).filter((
     const stale = sigDiff.filter((x) => x.m > 2);
     check('what is on screen matches on the way down and up (no stale stand-in frames)', cmp.length >= 12 && stale.length === 0,
       `${cmp.length} positions, largest cell difference ${Math.max(...sigDiff.map((x) => x.m)).toFixed(2)}${stale.length ? ': ' + stale.map((x) => `p ${x.q} (${x.m.toFixed(1)})`).join(', ') : ''}`);
+    // ---- the ink page's windows, where the comparison above skips the covered film: at 0.50, 0.53 and 0.56 each window
+    // drew the photo frame under the page (the still STILLS[2] with reduced motion: frame 59, or 45 on phones), and its
+    // pixels are the same on the way down and up (the way up starts past the page, at 0.62)
+    const winAt = async (q) => { await goto(q); return ev(`(() => { const M = window.__magnifico, log = window.__draws.frames;
+      // as __hash(): read back until Chrome has moved the canvases to the CPU, then redraw, so both passes hash the same path
+      const cs = [...document.querySelectorAll('.ink-win')]; for (let i = 0; i < 6; i++) cs.forEach((c) => c.width && c.getContext('2d').getImageData(0, 0, c.width, c.height));
+      M.redraw();
+      const hash = (c) => { if (!c.width || !c.height) return '-'; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 2166136261 >>> 0;
+        for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 16777619) >>> 0; } return h.toString(16); };
+      return { q: ${q}, want: ${cfg.reducedMotion ? (cfg.mobile ? 44 : 58) : 'Math.round(M.frame)'},
+        wins: [...document.querySelectorAll('.ink-win')].map((c) => ({ id: c.id, on: getComputedStyle(c).display !== 'none', drew: (log[c.id] || []).at(-1), h: hash(c) })) }; })()`); };
+    const winDown = [];
+    for (const q of [0.5, 0.53, 0.56]) winDown.push(await winAt(q));
+    await goto(0.62);
+    const winUp = [];
+    for (const q of [0.56, 0.53, 0.5]) winUp.unshift(await winAt(q));
+    const winFrameBad = [...winDown, ...winUp].flatMap((r) => r.wins.filter((w) => !w.on || w.drew !== r.want).map((w) => `p ${r.q} ${w.id}: ${w.on ? `drew ${w.drew === undefined ? 'nothing' : w.drew + 1}` : 'hidden'}, want ${r.want + 1}`));
+    check('each figure\'s window shows the photo frame under the page (0.50, 0.53, 0.56, down and up)', winFrameBad.length === 0,
+      winFrameBad.length ? winFrameBad.slice(0, 4).join('; ') : winDown.map((r) => `p ${r.q} frame ${r.want + 1}`).join(', '));
+    const winMism = winDown.flatMap((d, i) => d.wins.filter((w, j) => w.h !== winUp[i].wins[j].h).map((w) => `p ${d.q} ${w.id}`));
+    // reduced motion: one still, so the same pixels at every position
+    if (cfg.reducedMotion) winDown.forEach((d) => d.wins.forEach((w, j) => { if (w.h !== winDown[0].wins[j].h) winMism.push(`p ${d.q} ${w.id} moved`); }));
+    check('the windows are identical on the way down and up', winMism.length === 0 && winDown.every((r) => r.wins.every((w) => w.h !== '-')),
+      winMism.length ? winMism.join(', ') : `3 windows at ${winDown.length} positions${cfg.reducedMotion ? ', one still' : ''}`);
     check('frame index never decreases as progress increases', down.every((d, i) => !i || d.f >= down[i - 1].f), down.map((d) => d.f.toFixed(1)).join(' '));
+
+    // ---- a fast flick (3,600 px/s, 1.5 s down, then 1.5 s up) shows the frame it should, or one within 2
+    // Every frame is downloaded by now, so a stand-in means the decode window fell behind the playhead.
+    // Each film redraw is read from M.lastDraw (want: the frame the camera is on; got: the bitmap drawn).
+    // The scroll is paced by the rAF clock, not by a fixed step per frame: headless Chrome does not run
+    // rAF at 60 Hz (about 110 Hz on the development machine), and 60 px a frame there is twice the speed.
+    // The hash passes above read #film back many times, and Chrome has since moved it to a CPU backing store
+    // (desktop rAF fell to about 27 Hz there). A visitor's canvas is never read back, so the flick first gives it
+    // a fresh, GPU-backed store, as any resize does.
+    // It measures decode throughput, which a busy machine can starve for a moment (rAF dropping from about 110 Hz
+    // to 70 Hz goes with it), so a failed flick is run again, up to three times, and every attempt is printed.
+    if (FLICK.includes(name)) {
+      const tries = [];
+      let ok = false;
+      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+        await ev(`(() => { const f = document.getElementById('film'), w = f.width; f.width = w + 1; f.width = w; window.__magnifico.redraw(); })()`);
+        await goto(0.16, 1500);
+        const flick = await ev(`(async () => {
+          const M = window.__magnifico;
+          const run = (v, ms) => new Promise((res) => {
+            const o = { draws: 0, stand: 0, maxLag: 0, hz: 0 }; let t0 = null, moved = 0, n = 0, last = M.lastDraw;
+            const step = (t) => {
+              const d = M.lastDraw;
+              if (d && d !== last) { last = d; o.draws++; const lag = d.got === undefined ? 99 : Math.abs(d.want - d.got); if (lag) o.stand++; o.maxLag = Math.max(o.maxLag, lag); }
+              if (t0 === null) t0 = t;
+              if (t - t0 < ms) { const to = Math.round(v * (t - t0)); window.scrollBy(0, to - moved); moved = to; n++; requestAnimationFrame(step); }
+              else { o.hz = Math.round((1000 * n) / (t - t0)); res(o); }
+            };
+            requestAnimationFrame(step);
+          });
+          const down = await run(3.6, 1500);
+          await new Promise((r) => setTimeout(r, 400));
+          const up = await run(-3.6, 1500);
+          return { down, up };
+        })()`);
+        const draws = flick.down.draws + flick.up.draws, stand = flick.down.stand + flick.up.stand, maxLag = Math.max(flick.down.maxLag, flick.up.maxLag);
+        ok = draws >= 20 && stand <= 0.1 * draws && maxLag <= 2;
+        tries.push({ draws, stand, maxLag, text: `rAF ${flick.down.hz} Hz; down ${flick.down.stand}/${flick.down.draws} stand-ins (max ${flick.down.maxLag} off), up ${flick.up.stand}/${flick.up.draws} (max ${flick.up.maxLag} off): ${((100 * stand) / Math.max(1, draws)).toFixed(1)}% of ${draws} redraws` });
+      }
+      const last = tries.at(-1);
+      row.flick = `${last.stand}/${last.draws}, max ${last.maxLag}${tries.length > 1 ? ` (try ${tries.length})` : ''}`;
+      check('a fast flick shows the right frame: at most 10% stand-in redraws, none more than 2 frames off', ok,
+        tries.map((t, i) => (tries.length > 1 ? `try ${i + 1}: ` : '') + t.text).join('; '));
+
+      // ---- the PiP keeps up with an ordinary scroll (1,500 px/s from p 0.2 to 0.8, through the ink page, where its
+      // drawings are released): on every rAF tick at which the PiP is fully visible, the drawing it last drew
+      // (M.lastPip.got) is within 2 of the camera's. Like the flick it measures decode speed, so it may run twice.
+      const pipTries = [];
+      let pipOk = false;
+      for (let attempt = 0; attempt < 2 && !pipOk; attempt++) {
+        await goto(0.2, 1500);
+        const r = await ev(`(async () => {
+          const M = window.__magnifico, pip = document.querySelector('.pip'), end = 0.8 * window.__range();
+          const o = { vis: 0, off: 0, maxLag: 0 }; let t0 = null; const y0 = scrollY;
+          await new Promise((res) => { const step = (t) => {
+            if (t0 === null) t0 = t;
+            const y = Math.min(end, y0 + 1.5 * (t - t0)); window.scrollTo(0, y);
+            if (pip.classList.contains('is-on') && +getComputedStyle(pip).opacity > 0.9) {
+              // the live thumbnail is drawn per photo frame, the 2D one per drawing
+              const d = M.lastPip, want = d && d.unit === 'frame' ? Math.round(M.frame) : Math.round((M.frame / (M.FRAME_COUNT - 1)) * (M.LINE_COUNT - 1));
+              const lag = !d || d.got === undefined ? 99 : Math.abs(want - d.got);
+              o.vis++; if (lag > 2) o.off++; o.maxLag = Math.max(o.maxLag, lag);
+            }
+            if (y < end) requestAnimationFrame(step); else res();
+          }; requestAnimationFrame(step); });
+          return o;
+        })()`);
+        pipOk = r.vis >= 10 && r.off <= 0.1 * r.vis;
+        pipTries.push(`${r.off}/${r.vis} visible ticks more than 2 drawings off (max ${r.maxLag === 99 ? 'boot drawing' : r.maxLag})`);
+      }
+      check('the PiP keeps up with a scroll: at most 10% of visible ticks more than 2 frames (or drawings) off', pipOk,
+        pipTries.map((t, i) => (pipTries.length > 1 ? `try ${i + 1}: ` : '') + t).join('; '));
+    }
 
     // ---- SCALE
     const scales = down.map((d) => [d.q, +d.s]);
@@ -281,6 +509,7 @@ for (const name of (selected.length ? selected : Object.keys(PROFILES)).filter((
     // ---- captions, the ink page, overflow, watermark region and contrast, stop by stop
     const ratios = [];
     const capFails = [], inkFails = [], overflow = [], wm = [];
+    let winFigs = [];
     // between the beats no caption may show (0.47-0.59: the ink page; 0.92: the mist)
     const STOPS = [0.05, ...BEATS.map((x) => x.p), 0.12, 0.3, 0.47, 0.53, 0.59, 0.92];
     STOPS.sort((a, c) => a - c);
@@ -309,7 +538,18 @@ for (const name of (selected.length ? selected : Object.keys(PROFILES)).filter((
         const dE = deltaE(mean, PAPER);
         if (dE > 3) wm.push(`p ${q}: ΔE ${dE.toFixed(1)} (mean ${mean.map(Math.round).join(',')})`);
         ratios.push(...(await contrast(b, `p ${q}`)));
-      } else if (q === 0.53) ratios.push(...(await contrast(b, 'ink page')));
+      } else if (q === 0.53) {
+        ratios.push(...(await contrast(b, 'ink page')));
+        winFigs = await windowsCheck(b);
+      }
+    }
+    // the figures as windows: legible (3:1 on the ink, darkest 5% of their glyphs) and showing the picture
+    {
+      const bad = winFigs.filter((f) => (f.on ? !(f.fs >= 64 && f.glyph > 200 && f.ratio >= 3 && f.pictured >= 0.3) : f.fs >= 64));
+      row.windows = winFigs.filter((f) => f.on).map((f) => `${f.ratio.toFixed(2)}:1`).join(' ');
+      check('the ink page\'s figures are windows onto the film: 3:1 on the ink (darkest 5% of the glyphs), at least 30% picture, none under 64 px',
+        winFigs.length === 3 && bad.length === 0,
+        winFigs.map((f) => (f.on ? `"${f.name}" ${f.ratio.toFixed(2)}:1, ${Math.round(f.pictured * 100)}% picture of ${f.glyph} px` : `"${f.name}" plain at ${f.fs} px`)).join('; '));
     }
     check('the right caption shows at each beat, one at a time, none between', capFails.length === 0,
       capFails.length ? capFails.join('; ') : `${STOPS.length} stops`);
@@ -345,30 +585,85 @@ for (const name of (selected.length ? selected : Object.keys(PROFILES)).filter((
       await b.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     };
     const space = (type) => b.send('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32, ...(type === 'keyDown' ? { text: ' ' } : {}) });
+    // a press or a tap is judged once the hold has finished spreading (or withdrawing), not after a fixed wait: under
+    // load GSAP's lag smoothing can stretch the tween well past its 0.45 s
+    const settle = async (v) => {
+      for (const t = Date.now(); Date.now() - t < 4000 && (await ev('window.__magnifico.draw.hold')) !== v;) await sleep(50);
+      await ev('window.__frames(2)');
+    };
     const pipRes = [];
     const judge = (label, held, rel) => {
       const ok = held.h.x !== base.h.x && held.paper > base.paper + 0.2 && held.pressed === 'true' && rel.h.x === base.h.x && rel.pressed === 'false';
       pipRes.push({ label, ok, detail: `paper ${Math.round(base.paper * 100)}% → ${Math.round(held.paper * 100)}% held → ${Math.round(rel.paper * 100)}% released, aria-pressed ${held.pressed}/${rel.pressed}, restored ${rel.h.x === base.h.x}${rel.g !== base.g ? ` (${base.g} → ${rel.g})` : ''}` });
     };
     if (coarse) {
-      await tap(); await sleep(700); const held = await look();
-      await tap(); await sleep(700); judge('tap toggles the film to the drawing and back (coarse pointer)', held, await look());
+      await tap(); await settle(1); const held = await look();
+      await tap(); await settle(0); judge('tap toggles the film to the drawing and back (coarse pointer)', held, await look());
     } else {
       await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pipBox.x, y: pipBox.y });
-      await mouse('mousePressed'); await sleep(700); const held = await look();
-      await mouse('mouseReleased'); await sleep(700); judge('holding the PiP (pointer) shows the drawing; releasing restores the film', held, await look());
+      await mouse('mousePressed'); await settle(1); const held = await look();
+      await mouse('mouseReleased'); await settle(0); judge('holding the PiP (pointer) shows the drawing; releasing restores the film', held, await look());
       await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: cfg.height / 2 });
     }
     await ev(`document.querySelector('.pip').focus()`);
     if (coarse) {
-      await space('keyDown'); await space('keyUp'); await sleep(700); const held = await look();
-      await space('keyDown'); await space('keyUp'); await sleep(700); judge('Space toggles the drawing on and off (coarse pointer)', held, await look());
+      await space('keyDown'); await space('keyUp'); await settle(1); const held = await look();
+      await space('keyDown'); await space('keyUp'); await settle(0); judge('Space toggles the drawing on and off (coarse pointer)', held, await look());
     } else {
-      await space('keyDown'); await sleep(700); const held = await look();
-      await space('keyUp'); await sleep(700); judge('holding Space on the PiP shows the drawing; releasing restores the film', held, await look());
+      await space('keyDown'); await settle(1); const held = await look();
+      await space('keyUp'); await settle(0); judge('holding Space on the PiP shows the drawing; releasing restores the film', held, await look());
     }
     await ev('document.activeElement.blur()');
     for (const r of pipRes) check(r.label, r.ok, `${pipBox.vis}; ${r.detail}`);
+
+    // ---- the held drawing, set without a tween: the same on every redraw, crisp on phones, spreading from the PiP
+    await ev('window.__magnifico.draw.setHoldV(1)');
+    const hA = await ev('window.__hash()'), hB = await ev('window.__hash()');
+    check('the held drawing is identical on every redraw', hA.h === hB.h && hA.h !== base.h.h, `${hA.h} / ${hB.h} (film ${base.h.h})`);
+    if (cfg.mobile) {
+      // a stroke upscaled as a raster spreads its edge over the magnification (about 2.3 device px per texel here);
+      // thresholded at device resolution it completes within a pixel or two
+      const c = await ev(`window.__crisp(${mid.join(',')})`);
+      row.crisp = c.share;
+      // ink is pixels below mid-grey: here a pen line 1.25 CSS px wide covers 1.5-2% of the view, the low tier about 2.3%,
+      // the upscaled raster about 1.1% (its anti-aliased edges are lighter); a blank drawing 0, a filled one far more
+      const gate = wantPath !== '2d';
+      check(gate ? 'the held drawing is crisp: at least half its stroke edges complete within 2 device px, ink 0.8-25% of the view'
+        : 'the held drawing has ink, 0.8-25% of the view (stroke crispness printed for comparison)',
+      (gate ? c.share >= 0.5 : true) && c.ink >= 0.008 && c.ink <= 0.25,
+      `${(c.share * 100).toFixed(1)}% of ${c.n} stroke edges within 2 px, ink ${(c.ink * 100).toFixed(1)}%`);
+    }
+    if (!cfg.reducedMotion && wantPath !== '2d') {
+      // a third of the way in, the drawing has spread from the PiP but not reached the far corner (the 2D drawing fades in whole)
+      const boxes = await ev(`(() => { const r = document.querySelector('.pip-frame').getBoundingClientRect(), bw = 0.2 * innerWidth, bh = 0.2 * innerHeight;
+        return { near: [Math.max(0, r.right - bw), Math.max(0, r.top - bh), r.right, r.top], far: [0, 0.2 * innerHeight, bw, 0.2 * innerHeight + bh] }; })()`);
+      const share = () => ev(`[window.__paperShare(${boxes.near.join(',')}), window.__paperShare(${boxes.far.join(',')})]`);
+      await ev('window.__magnifico.draw.setHoldV(0)');
+      const [n0, f0] = await share();
+      await ev('window.__magnifico.draw.setHoldV(0.35)');
+      const [n1, f1] = await share();
+      await ev('window.__magnifico.draw.setHoldV(0)');
+      const back = await ev('window.__hash()');
+      // measured against the film itself, so the mist near the PiP counts for nothing
+      check('the drawing spreads out of the PiP: at 0.35 the paper beside it rises by 0.2 more than in the far corner, and 0 restores the film',
+        n1 - n0 >= f1 - f0 + 0.2 && back.h === base.h.h,
+        `paper beside the PiP ${Math.round(n0 * 100)}% → ${Math.round(n1 * 100)}%, far corner ${Math.round(f0 * 100)}% → ${Math.round(f1 * 100)}%, film restored ${back.h === base.h.h}`);
+    } else await ev('window.__magnifico.draw.setHoldV(0)');
+    if (wantPath === 'gl' && cfg.mobile) {
+      // a lost context (a phone reclaiming GPU memory) falls back to the 2D drawing, and a restored one takes over again
+      // once its programs have compiled, drawing exactly what it drew before
+      const lc = await ev(`(async () => { const M = window.__magnifico, x = M.draw.canvas.getContext('webgl2').getExtension('WEBGL_lose_context');
+        x.loseContext(); await new Promise((r) => setTimeout(r, 300)); const lost = M.draw.path;
+        x.restoreContext(); const t0 = performance.now();
+        while (M.draw.path !== 'gl' && performance.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 50));
+        return { lost, back: M.draw.path, ms: Math.round(performance.now() - t0) }; })()`);
+      await ev('window.__magnifico.draw.setHoldV(1)');
+      const hC = await ev('window.__hash()');
+      await ev('window.__magnifico.draw.setHoldV(0)');
+      check('a lost GL context falls back to the 2D drawing, and a restored one draws the same held drawing again',
+        lc.lost === '2d' && lc.back === 'gl' && hC.h === hA.h,
+        `lost: ${lc.lost}; restored: ${lc.back} after ${lc.ms} ms; held drawing ${hC.h === hA.h ? 'identical' : `${hC.h} vs ${hA.h}`}`);
+    }
 
     // ---- a resize (desktop) or a rotation (phones) keeps the visitor at the same moment of the film
     await goto(0.66, 1400);
@@ -378,27 +673,61 @@ for (const name of (selected.length ? selected : Object.keys(PROFILES)).filter((
     const alt = cfg.mobile ? [cfg.height, cfg.width] : [1280, 760];
     await metrics(...alt); await sleep(1600); await ev('window.__frames(2)');
     const during = await moment();
+    // the figures are windows only from 64 px: a phone held sideways (3rem) keeps plain paper figures
+    const winRule = await ev(`[...document.querySelectorAll('.ink-page .ink-num')].map((n) => { const c = n.parentElement.querySelector('.ink-win');
+      return { fs: parseFloat(getComputedStyle(n).fontSize), on: !!c && getComputedStyle(c).display !== 'none' }; })`);
     await metrics(cfg.width, cfg.height); await sleep(1600); await ev('window.__frames(2)');
     const after = await moment();
     check(`${cfg.mobile ? 'rotating' : 'resizing'} the window keeps the same moment of the film, and coming back restores the frame`,
       Math.abs(during.p - before.p) < 0.005 && Math.abs(after.p - before.p) < 0.002 && during.cap === before.cap && after.h.x === before.h.x,
       `p ${before.p.toFixed(4)} → ${during.p.toFixed(4)} at ${alt.join('x')} → ${after.p.toFixed(4)}; caption "${before.cap}" / "${during.cap}"; frame restored ${after.h.x === before.h.x}`);
 
+    check(`at ${alt.join('x')} the figures are windows only if they are 64 px or larger`, winRule.length === 3 && winRule.every((w) => w.on === w.fs >= 64),
+      winRule.map((w) => `${w.fs} px ${w.on ? 'window' : 'plain'}`).join(', '));
+    // ...and back at the first size the windows draw again: resizing a canvas clears it, even with the page off screen
+    // (no forced redraw here: this is what the visitor sees)
+    await goto(0.53, 1400);
+    const winBack = await ev(`[...document.querySelectorAll('.ink-page .ink-num')].map((n) => { const c = n.parentElement.querySelector('.ink-win');
+      const fs = parseFloat(getComputedStyle(n).fontSize); if (!c || !c.width || !c.height) return { id: c && c.id, fs, opaque: 0 };
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let o = 0; for (let i = 3; i < d.length; i += 4) o += d[i] === 255;
+      return { id: c.id, fs, opaque: o / (d.length / 4) }; })`);
+    check(`after ${cfg.mobile ? 'rotating' : 'resizing'} there and back, each figure's window draws again (p 0.53)`,
+      winBack.length === 3 && winBack.every((w) => (w.fs >= 64 ? w.opaque > 0.99 : w.opaque === 0)),
+      winBack.map((w) => `${w.id} ${w.fs} px, ${(w.opaque * 100).toFixed(0)}% drawn`).join(', '));
+
     // ---- the enquiry: reachable from the nav, the CTA has a name
-    const link = await ev(`(() => { const a = document.querySelector('.nav-links a[data-goto="private-view"]'); const r = a.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-    if (coarse) {
-      await b.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: link.x, y: link.y }] });
-      await sleep(50);
-      await b.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    } else {
-      await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: link.x, y: link.y });
-      await b.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: link.x, y: link.y, button: 'left', clickCount: 1, buttons: 1 });
-      await b.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: link.x, y: link.y, button: 'left', clickCount: 1 });
-    }
-    await sleep(3800);
+    // A nav jump is a cut (a view transition, or a jump and a fade without one), never a scroll through the film.
+    const press = async (selector) => {
+      const at = await ev(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      if (coarse) {
+        await b.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y }] });
+        await sleep(50);
+        await b.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else {
+        await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
+        await b.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'left', clickCount: 1, buttons: 1 });
+        await b.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+      }
+    };
+    // arrival: no transition running and focus where it belongs (up to 4 s)
+    const arrive = async (focusSel) => {
+      const t = Date.now();
+      while (Date.now() - t < 4000 && !(await ev(`!document.documentElement.dataset.vt && document.activeElement === document.querySelector(${JSON.stringify(focusSel)})`))) await sleep(50);
+      return Date.now() - t;
+    };
+    const vtWanted = !cfg.reducedMotion && !cfg.noViewTransitions;
+    await ev('window.__draws.frames.film = []');
+    await press('.nav-links a[data-goto="private-view"]');
+    // with a transition, a wheel turned during the cut must not start a scroll of its own
+    if (vtWanted) { await sleep(120); await b.wheel(-400); }
+    const pvMs = await arrive('#private-view');
+    await sleep(300);
     const pv = await ev(`(() => { const s = document.getElementById('private-view'); const r = s.getBoundingClientRect();
-      return { top: r.top, focused: document.activeElement === s }; })()`);
-    check('the "Private view" nav link scrolls to the enquiry and focuses it', Math.abs(pv.top) <= 2 && pv.focused, `section top ${pv.top.toFixed(1)}px, focused ${pv.focused}`);
+      return { top: r.top, focused: document.activeElement === s, frames: [...new Set(window.__draws.frames.film || [])] }; })()`);
+    check('the "Private view" nav link scrolls to the enquiry and focuses it', Math.abs(pv.top) <= 2 && pv.focused,
+      `section top ${pv.top.toFixed(1)}px, focused ${pv.focused}, after ${(pvMs / 1000).toFixed(2)} s${vtWanted ? ', a wheel turned during the cut' : ''}`);
+    check('the jump to the enquiry draws at most 2 distinct photo frames into #film (no slideshow)', pv.frames.length <= 2,
+      `${pv.frames.length} distinct frame${pv.frames.length === 1 ? '' : 's'}${pv.frames.length ? ': ' + pv.frames.slice(0, 12).map((f) => f + 1).join(' ') : ''}`);
     const { nodeId: ctaId } = await b.send('DOM.querySelector', { nodeId: (await b.send('DOM.getDocument', { depth: 0 })).root.nodeId, selector: '#private-view a.sign' });
     const ctaAx = ctaId ? (await b.send('Accessibility.getPartialAXTree', { nodeId: ctaId, fetchRelatives: false })).nodes[0] : null;
     const href = await ev(`document.querySelector('#private-view a.sign')?.getAttribute('href') || ''`);
@@ -413,6 +742,33 @@ for (const name of (selected.length ? selected : Object.keys(PROFILES)).filter((
     if (of.sw > 0 || of.out.length) overflow.push(`private view: page ${cfg.width + of.sw}px wide${of.out.length ? ', ' + of.out.join(', ') : ''}`);
     check('no horizontal overflow', overflow.length === 0, overflow.join('; ') || `${STOPS.length + 2} positions, page ${cfg.width}px wide`);
 
+    // ---- back to the top from the enquiry: the nav mark returns to p 0, the name whole and focused, the hero frame exact
+    await ev('window.__draws.frames.film = []');
+    await press('.nav-mark');
+    const topMs = await arrive('h1.word');
+    const t1 = Date.now();
+    let word;
+    for (;;) {
+      // each letter's opacity times the word's own (reduced motion fades the h1 itself)
+      word = await ev(`(() => { const w = document.querySelector('h1.word'), wo = +getComputedStyle(w).opacity;
+        return { p: window.__magnifico.p, op: Math.min(...[...w.querySelectorAll('.l')].map((l) => getComputedStyle(l).display === 'none' ? 0 : wo * +getComputedStyle(l).opacity)),
+          focused: document.activeElement === w, vt: document.documentElement.dataset.vt || '' }; })()`);
+      if (word.op > 0.99 || Date.now() - t1 > 1500) break;
+      await sleep(50);
+    }
+    const topHash = await ev('window.__hash()');
+    const topFrames = await ev('[...new Set(window.__draws.frames.film || [])]');
+    check('the nav mark returns from the enquiry to p 0: the name whole and focused, the hero frame identical',
+      word.p === 0 && word.op > 0.99 && word.focused && topHash.h === down[0].h.h,
+      `p ${word.p}, letters ${word.op.toFixed(3)} after ${((topMs + Date.now() - t1) / 1000).toFixed(2)} s, h1 focused ${word.focused}, frame ${topHash.h === down[0].h.h ? 'identical to' : 'differs from'} the forward pass at p 0, ${topFrames.length} photo frames drawn`);
+
+    // ---- both jumps were view transitions where the browser has them, and none were started with reduced motion
+    const vts = await ev('window.__draws.viewTransitions');
+    const vtSupported = await ev(`typeof document.startViewTransition === 'function'`);
+    check(vtWanted ? 'both nav jumps were view transitions' : `no view transition was started (${cfg.reducedMotion ? 'reduced motion' : 'not supported'})`,
+      vtWanted ? vtSupported && vts === 2 : vts === 0 && (!cfg.noViewTransitions || !vtSupported),
+      `${vts} startViewTransition call${vts === 1 ? '' : 's'}, API ${vtSupported ? 'present' : 'absent'}`);
+
     // ---- contrast
     const low = ratios.filter((r) => r.ratio < 4.5);
     const tight = ratios.reduce((m, r) => (r.ratio < m.ratio ? r : m), { ratio: 99 });
@@ -424,8 +780,8 @@ for (const name of (selected.length ? selected : Object.keys(PROFILES)).filter((
 
     // ---- watermark: no photo frame is ever drawn from below its top 90%
     const draws = await ev('window.__draws');
-    check('photo frames are only ever drawn from their top 90% (watermark cropped)', draws.photo > 0 && draws.bad.length === 0,
-      `${draws.photo} photo drawImage calls${draws.untagged ? `, ${draws.untagged} recognised by size` : ''} (${Object.entries(draws.canvases).map(([k, v]) => `${k} ${v}`).join(', ')})${draws.bad.length ? '; ' + draws.bad.slice(0, 3).join('; ') : ''}`);
+    check('photo frames are only ever decoded, drawn and uploaded from their top 90% (watermark cropped)', draws.photo > 0 && draws.decodes > 0 && draws.bad.length === 0,
+      `${draws.decodes} cropped decodes, ${draws.photo} photo drawImage calls${draws.untagged ? ` (${draws.untagged} recognised by size)` : ''} (${Object.entries(draws.canvases).map(([k, v]) => `${k} ${v}`).join(', ')}), ${draws.glUploads} GL uploads (${draws.glPhotos} photo frames)${draws.bad.length ? '; ' + draws.bad.slice(0, 3).join('; ') : ''}`);
 
     check('no console errors during the run (and no reload or crash)', b.errors.length === 0 && navigations === 1, [...b.errors.slice(0, 4), navigations !== 1 ? `${navigations} navigations` : ''].filter(Boolean).join('; '));
   } catch (err) {
@@ -481,9 +837,9 @@ if (!selected.length || selected.includes(NO_FILM)) {
 }
 
 stopServer();
-console.log('\nprofile        checks  frames  fwd/rev mismatches  tightest contrast');
+console.log('\nprofile        checks  frames  fwd/rev mismatches  flick stand-ins  tightest contrast');
 for (const r of summary) {
-  console.log(`${r.name.padEnd(14)} ${`${r.passed}/${r.total}`.padEnd(7)} ${String(r.frames ?? '-').padEnd(7)} ${`${r.hashMismatch ?? '-'} of ${r.hashPositions ?? '-'}`.padEnd(19)} ${r.tightest ? `${r.tightest.ratio.toFixed(2)}:1 (${r.tightest.name})` : '-'}`);
+  console.log(`${r.name.padEnd(14)} ${`${r.passed}/${r.total}`.padEnd(7)} ${String(r.frames ?? '-').padEnd(7)} ${`${r.hashMismatch ?? '-'} of ${r.hashPositions ?? '-'}`.padEnd(19)} ${(r.flick ?? '-').padEnd(16)} ${r.tightest ? `${r.tightest.ratio.toFixed(2)}:1 (${r.tightest.name})` : '-'}`);
 }
 console.log(failed ? `\n${failed} of ${passed + failed} checks failed` : `\nall ${passed} checks passed`);
 process.exit(failed ? 1 : 0);

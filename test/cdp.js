@@ -31,10 +31,12 @@ function findChrome() {
 export async function launch({ width = 1440, height = 900, dpr = 1, mobile = false, reducedMotion = false } = {}) {
   const port = 9300 + Math.floor(Math.random() * 500);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'magnifico-cdp-'));
+  // MAGNIFICO_GL=swiftshader: WebGL in software, for a machine (a CI runner) without a GPU
+  const gl = process.env.MAGNIFICO_GL === 'swiftshader' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : [];
   const proc = spawn(
     findChrome(),
     ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--hide-scrollbars',
-      '--mute-audio', '--no-first-run', `--window-size=${width},${height}`, 'about:blank'],
+      '--mute-audio', '--no-first-run', ...gl, `--window-size=${width},${height}`, 'about:blank'],
     { stdio: 'ignore' },
   );
   let targets = [];
